@@ -1,9 +1,34 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.9 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.10 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.10 亮点
+
+- 用户态信号 handler：`XHG_SYS_SIGNAL=13`（第三参非 0 注册 handler、
+  为 0 投递信号）+ `XHG_SYS_SIGRET=14`。投递发生在目标的下一个 ring 3
+  时钟 tick：内核把整个陷阱帧存进 task 结构，改 RIP=handler、RDI=信号
+  号、RSP 下移 128 字节对齐；handler 干完活调 SIGRET，内核原帧奉还，
+  被打断的代码毫无察觉。信号 1..4 有 handler 槽位，无 handler 的信号
+  直接终止任务（同 KILL，退出码 -2）。`in_handler` 防嵌套投递。
+  `tasks sig` 演示：自投 3 轮信号，handler 打印后 SIGRET，退出 42。
+- 阻塞读管道：`XHG_SYS_PIPE_RB=15`。管道空且还有别的任务可跑时，内核
+  把 syscall 帧重建成 IRQ 帧 park 到任务内核栈（RAX=ERESTART=-16），
+  `pick_next` 跳过阻塞任务；`pipe_write` 唤醒全部阻塞读者，各任务恢复
+  后重试 syscall 拿到数据。用户侧包装循环重试 -16。`tasks pipeb` 演示：
+  子阻塞→父写→子读到 10 字节退出 7，父收尸退出 42。
+- ramfs 雏形：内核 BSS 里的 8 文件玩具文件系统（名 12 字节、内容 512
+  字节，重启即失）。`FSAVE=16` / `FLOAD=17` / `FLS=18`，`run fs` 演示：
+  存取校验、二次保存、内核直接打印列表。
+- ELF 加载器：`kernel/elf.c` 解析 ELF64（ET_EXEC / x86-64），按 phdr 把
+  PT_LOAD 段拷到 p_vaddr 并清零 BSS 尾巴，入口取自 e_entry——所有内嵌
+  用户程序从 flat binary 透明切换为整只 .elf（build.sh 删 objcopy），
+  shell 的 `run`/`tasks`/`runbg` 全部走新加载器。
+- 修一个真 bug：阻塞帧最初 park 在 `ksp_top-256`，正好踩中 syscall
+  处理链自己的 C 局部变量（活栈），iretq 恢复时 #GP——park 位置下沉到
+  `ksp_top-1024`（活栈顶部约 300 字节，switch_to 以下永不返回）。
 
 ## V0.9 亮点
 

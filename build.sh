@@ -1,5 +1,7 @@
 #!/bin/sh
-# XHG Turbo X V0.6 freestanding 64-bit kernel build (lingguang rewrite).
+# XHG Turbo X V0.10 freestanding 64-bit kernel build (lingguang rewrite).
+# User programs are linked as ELF64 and embedded whole; the kernel's
+# ELF loader (kernel/elf.c) parses them at run time.
 set -eu
 cd "$(dirname "$0")"
 
@@ -10,31 +12,11 @@ UCFLAGS="-m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlib -O
 mkdir -p build build/user
 rm -f build/*.o build/*.elf build/*.bin build/user/*.o build/user/*.elf build/user/*.bin
 
-echo "[0/4] Building ring-3 user programs..."
-"$CC" $UCFLAGS -c user/hello.c -o build/user/hello.o
-ld -T user/link.ld -o build/user/hello.elf build/user/hello.o
-objcopy -O binary build/user/hello.elf build/user_prog.bin
-"$CC" $UCFLAGS -c user/forkdemo.c -o build/user/forkdemo.o
-ld -T user/link.ld -o build/user/forkdemo.elf build/user/forkdemo.o
-objcopy -O binary build/user/forkdemo.elf build/user_forkdemo.bin
-"$CC" $UCFLAGS -c user/crash.c -o build/user/crash.o
-ld -T user/link.ld -o build/user/crash.elf build/user/crash.o
-objcopy -O binary build/user/crash.elf build/user_crash.bin
-"$CC" $UCFLAGS -c user/grow.c -o build/user/grow.o
-ld -T user/link.ld -o build/user/grow.elf build/user/grow.o
-objcopy -O binary build/user/grow.elf build/user_grow.bin
-"$CC" $UCFLAGS -c user/waitdemo.c -o build/user/waitdemo.o
-ld -T user/link.ld -o build/user/waitdemo.elf build/user/waitdemo.o
-objcopy -O binary build/user/waitdemo.elf build/user_waitdemo.bin
-"$CC" $UCFLAGS -c user/killdemo.c -o build/user/killdemo.o
-ld -T user/link.ld -o build/user/killdemo.elf build/user/killdemo.o
-objcopy -O binary build/user/killdemo.elf build/user_killdemo.bin
-"$CC" $UCFLAGS -c user/brkdemo.c -o build/user/brkdemo.o
-ld -T user/link.ld -o build/user/brkdemo.elf build/user/brkdemo.o
-objcopy -O binary build/user/brkdemo.elf build/user_brkdemo.bin
-"$CC" $UCFLAGS -c user/bgdemo.c -o build/user/bgdemo.o
-ld -T user/link.ld -o build/user/bgdemo.elf build/user/bgdemo.o
-objcopy -O binary build/user/bgdemo.elf build/user_bgdemo.bin
+echo "[0/4] Building ring-3 user programs (ELF64)..."
+for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo pipeb fsdemo; do
+    "$CC" $UCFLAGS -c "user/$src.c" -o "build/user/$src.o"
+    ld -T user/link.ld -o "build/user/$src.elf" "build/user/$src.o"
+done
 
 echo "[1/4] Assembling 64-bit entry..."
 for f in kernel/*.S; do

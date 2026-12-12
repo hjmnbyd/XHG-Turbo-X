@@ -1,8 +1,8 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * V0.9: lingguang rewrite. On top of V0.8's fork/pipe/demand-paging:
- * WAIT (zombie reaping with exit codes), KILL (async task termination),
- * BRK (user heap in the grow window), and background tasks — the shell
- * stays live and polls commands while a ring-3 task runs.
+ * V0.10: lingguang rewrite. On top of V0.9's wait/kill/brk/background:
+ * user-space signal handlers (SIGNAL/SIGRET), a blocking pipe read
+ * (PIPE_RB with ERESTART restart), an in-kernel ram filesystem
+ * (FSAVE/FLOAD/FLS), and a real ELF64 loader for embedded programs.
  */
 #pragma once
 
@@ -16,8 +16,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 9
-#define XHG_VERSION_STRING "XHG Turbo X V0.9"
+#define XHG_VERSION_MINOR 10
+#define XHG_VERSION_STRING "XHG Turbo X V0.10"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -26,7 +26,8 @@ typedef enum {
     XHG_EFAULT = -2,
     XHG_ENOSYS = -3,
     XHG_EPERM  = -4,
-    XHG_ERANGE = -5
+    XHG_ERANGE = -5,
+    XHG_ERESTART = -16              /* restart the syscall (blocked) */
 } xhg_err_t;
 
 /* Native XHG64 system-call identifiers. These are not Linux call numbers. */
@@ -42,7 +43,16 @@ typedef enum {
 #define XHG_SYS_WAIT    10
 #define XHG_SYS_KILL    11
 #define XHG_SYS_BRK     12
-#define XHG_SYS_NR_MAX  XHG_SYS_BRK
+#define XHG_SYS_SIGNAL  13
+#define XHG_SYS_SIGRET  14
+#define XHG_SYS_PIPE_RB 15
+#define XHG_SYS_FSAVE   16
+#define XHG_SYS_FLOAD   17
+#define XHG_SYS_FLS     18
+#define XHG_SYS_NR_MAX  XHG_SYS_FLS
+
+/* signals: 1..4 have handler slots; anything else terminates */
+#define XHG_SIG_MAX 4
 
 /* user grow window: ring-3 faults here map the 2MiB on demand (intr.c) */
 #define USER_GROW_BASE  0x03400000ull
@@ -103,9 +113,28 @@ u64  pipe_read(u8 *buf, u64 len);
 int  task_current_id(void);
 int  task_scheduler_active(void);
 
+/* V0.10: user-space signal handlers (SIGNAL/SIGRET) */
+i64  task_sigaction(i64 sig, u64 handler);  /* register (self, handler!=0) */
+i64  task_signal(i64 pid, i64 sig);         /* raise; no handler = death */
+void task_sigret(void);                     /* noreturn: leave the handler */
+
+/* V0.10: blocking pipe read (PIPE_RB). Parks the caller with an
+ * ERESTART frame when the pipe is empty; returns -1 if it cannot
+ * block (nothing else to run). Noreturn on a successful park. */
+i64  task_block_current(u64 *syscall_frame);
+
+/* ramfs.c — in-kernel ram filesystem (BSS-backed, lost on reboot) */
+i64  ramfs_save(const char *name, const u8 *buf, u64 len);
+i64  ramfs_load(const char *name, u8 *buf, u64 max);
+void ramfs_ls(void);
+
+/* elf.c — ELF64 executable loader for embedded ring-3 programs */
+i64  elf_load(const u8 *img, u64 size, u64 *entry);
+
 /* user_asm.S — context switch primitives */
 void save_kernel_rsp(void);
-void task_switch_asm(u64 ksp);          /* noreturn */
+void task_switch_asm(u64 ksp) __attribute__((noreturn));
+void user_exit_trampoline(void) __attribute__((noreturn));
 
 /* user_prog.S — embedded ring-3 programs */
 extern const u8 user_prog_start[];      /* hello */
@@ -124,6 +153,12 @@ extern const u8 user_brk_start[];       /* user-heap (brk) demo */
 extern const u8 user_brk_end[];
 extern const u8 user_bg_start[];        /* background-task demo */
 extern const u8 user_bg_end[];
+extern const u8 user_sig_start[];       /* signal-handler demo */
+extern const u8 user_sig_end[];
+extern const u8 user_pipeb_start[];     /* blocking-pipe-read demo */
+extern const u8 user_pipeb_end[];
+extern const u8 user_fs_start[];        /* ramfs demo */
+extern const u8 user_fs_end[];
 
 /* main.c */
 extern volatile u64 xhg_ticks;

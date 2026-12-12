@@ -1,16 +1,16 @@
-/* XHG Turbo X V0.9 — dynamic tasks: fork, pipe IPC, scheduler
- * (lingguang rewrite). Extends V0.8's fork/pipe/demand-paging with:
+/* XHG Turbo X V0.10 — dynamic tasks: fork, pipe IPC, scheduler
+ * (lingguang rewrite). Extends V0.9's wait/kill/brk/background with:
  *
- *   - WAIT: dead tasks become zombies (exit code kept, kernel stack
- *     freed, slot held until the parent reaps it via WAIT, which
- *     returns the packed child id + exit code).
- *   - KILL: async termination. The target dies at its next ring-3
- *     timer tick with exit code -2 (signaled).
- *   - BRK: user heap break inside the grow window; pages materialize
- *     through the existing demand-paging path.
- *   - Background mode: the shell parks into a poll loop; the timer
- *     tick alternates between the bg task and the shell, so the user
- *     can keep typing commands while a ring-3 task runs.
+ *   - SIGNAL/SIGRET: user-space signal handlers. SIGNAL(pid, sig)
+ *     marks a pending signal; the target's next ring-3 timer tick
+ *     saves its whole trapframe into the task struct and jumps into
+ *     the registered handler (RIP=handler, RDI=sig). SIGRET restores
+ *     the saved frame — the interrupted code never notices. A signal
+ *     without a handler terminates the task like KILL.
+ *   - PIPE_RB: blocking pipe read. An empty pipe parks the caller on
+ *     its kernel stack with RAX=ERESTART; pipe_write wakes every
+ *     parked reader, which retries the syscall and gets the data.
+ *     pick_next skips parked tasks, so a blocked reader costs nothing.
  *
  * Task i's user stack: top = 0x02400000 + i*2MiB, region exactly one
  * 2MiB PD entry below the top, all inside the user window below the
@@ -43,6 +43,12 @@ struct task {
     i64  exit_code;
     int  parent;          /* slot of the forker, -1 for the initial task */
     int  kill_pending;    /* KILL received, dies at next ring-3 tick */
+    /* V0.10: signals + blocking */
+    u64  handlers[XHG_SIG_MAX]; /* 0 = none, else handler address */
+    i32  pending_sig;     /* -1 = none, else 1..XHG_SIG_MAX */
+    int  in_handler;      /* running a handler: no nested delivery */
+    u64  sigframe[FRAME_QWORDS]; /* interrupted frame, kept for SIGRET */
+    int  blocked;         /* parked in PIPE_RB, skipped by pick_next */
 };
 
 static struct task tasks[TASK_MAX];
@@ -57,6 +63,9 @@ static u32 pipe_head, pipe_tail;
 
 /* user heap break (BRK), inside the demand-paging window */
 static u64 user_brk = USER_GROW_BASE;
+
+/* in user_asm.S: abandon the IRQ frame, resume the parked shell loop */
+void shell_resume_asm(void) __attribute__((noreturn));
 
 /* xhg_tss lives in user.c; RSP0 sits at +4. */
 extern u8 xhg_tss[104];
@@ -93,7 +102,7 @@ static int pick_next(int from)
 {
     for (int i = 1; i < TASK_MAX; i++) {
         int n = (from + i) % TASK_MAX;
-        if (tasks[n].alive)
+        if (tasks[n].alive && !tasks[n].blocked)
             return n;
     }
     return -1;
@@ -101,7 +110,7 @@ static int pick_next(int from)
 
 /* Switch to task n: arm RSP0 for its next ring3->ring0 entry, then
  * iretq out of its saved/synthetic frame. Never returns. */
-static void switch_to(int n)
+static void __attribute__((noreturn)) switch_to(int n)
 {
     current = n;
     slice_ticks = 0;
@@ -123,6 +132,9 @@ static void zombify(int me, i64 code)
     tasks[me].exit_code = code;
     tasks[me].ksp = 0;
     tasks[me].kill_pending = 0;
+    tasks[me].pending_sig = -1;
+    tasks[me].in_handler = 0;
+    tasks[me].blocked = 0;
     /* ksp_top stays nonzero: the slot is held until WAIT reaps it */
 
     for (int i = 0; i < TASK_MAX; i++) {
@@ -149,12 +161,17 @@ static void clear_slot(int i)
     tasks[i].zombie = 0;
     tasks[i].parent = -1;
     tasks[i].kill_pending = 0;
+    tasks[i].pending_sig = -1;
+    tasks[i].in_handler = 0;
+    tasks[i].blocked = 0;
+    for (int s = 0; s < XHG_SIG_MAX; s++)
+        tasks[i].handlers[s] = 0;
 }
 
 /* Zombify the current task, then switch to the next one; when nothing
  * is left, tear the scheduler down and trampoline back to the shell
  * (or the bg poll loop). Runs on the RSP0 stack with IF=0. */
-static void task_finish(i64 code)
+static void __attribute__((noreturn)) task_finish(i64 code)
 {
     int me = current;
     zombify(me, code);
@@ -162,6 +179,15 @@ static void task_finish(i64 code)
     int next = pick_next(me);
     if (next >= 0)
         switch_to(next);                /* noreturn */
+
+    /* Nothing runnable left: any still-blocked readers can never be
+     * woken again — free their stacks and drop the slots. */
+    for (int i = 0; i < TASK_MAX; i++) {
+        if (tasks[i].alive && tasks[i].blocked) {
+            kfree((void *)(tasks[i].ksp_top - KSTACK_SIZE));
+            clear_slot(i);
+        }
+    }
 
     scheduler_active = 0;
     bg_mode = 0;
@@ -186,6 +212,31 @@ void task_timer_tick(u64 *frame)
         return;
     if ((frame[17] & 3) != 3)
         return;
+
+    /* V0.10: deliver a pending signal before anything else. Only
+     * ring-3 frames get a handler jump, and never while one is
+     * already running (SIGRET unwinds it first). */
+    if (!tasks[current].in_handler && tasks[current].pending_sig > 0) {
+        int sig = tasks[current].pending_sig;
+        u64 handler = tasks[current].handlers[sig - 1];
+        tasks[current].pending_sig = -1;
+
+        if (handler != 0) {
+            for (int q = 0; q < FRAME_QWORDS; q++)
+                tasks[current].sigframe[q] = frame[q];
+            tasks[current].in_handler = 1;
+            frame[16] = handler;                    /* RIP = handler */
+            frame[10] = (u64)sig;                   /* RDI = signal */
+            frame[19] = (frame[19] - 128) & ~15ull; /* pad below RSP */
+        } else {
+            console_puts("\n*** task ");
+            console_puthex((u64)current);
+            console_puts(": signal ");
+            console_puthex((u64)sig);
+            console_puts(" without a handler - killed\n");
+            task_finish(XHG_EXIT_SIGNALED);         /* noreturn */
+        }
+    }
 
     /* KILL: the target dies at its first ring-3 tick after the syscall */
     if (tasks[current].kill_pending) {
@@ -212,9 +263,6 @@ void task_timer_tick(u64 *frame)
     }
     /* alone and not in bg mode: keep running */
 }
-
-/* in user_asm.S: abandon the IRQ frame, resume the parked shell loop */
-void shell_resume_asm(void);
 
 /* FORK: clone the caller into a free slot. parent_frame is the syscall
  * frame: [0..14]=r15..rax, [15]=RIP, [16]=CS, [17]=RFLAGS, [18]=RSP,
@@ -248,6 +296,11 @@ i64 task_fork(u64 *parent_frame)
     child->zombie = 0;
     child->kill_pending = 0;
     child->parent = current;
+    child->pending_sig = -1;
+    child->in_handler = 0;
+    child->blocked = 0;
+    for (int s = 0; s < XHG_SIG_MAX; s++)
+        child->handlers[s] = 0;   /* handlers are not inherited */
 
     /* map the child's stack region for ring 3, then clone the parent's
      * whole 2MiB region so locals survive the clone */
@@ -312,6 +365,102 @@ i64 task_kill(i64 pid)
     return 0;
 }
 
+/* ---- V0.10: user-space signal handlers ---- */
+
+/* Register a handler for signal sig on the CALLER (self-registration
+ * only; handler must be a ring-3 address). handler == 0 unregisters. */
+i64 task_sigaction(i64 sig, u64 handler)
+{
+    if (!scheduler_active || current < 0)
+        return -1;
+    if (sig < 1 || sig > XHG_SIG_MAX)
+        return -1;
+    if (handler != 0 &&
+        (handler < 0x02000000ull || handler >= 0x02400000ull))
+        return -1;                       /* not a user address */
+
+    tasks[current].handlers[sig - 1] = handler;
+    return 0;
+}
+
+/* Raise signal sig on pid. With a handler registered it becomes
+ * pending (delivered at the target's next ring-3 tick); without one
+ * the target dies like KILL. Unlike KILL, raising on yourself is
+ * allowed — that is how the demo triggers its own handler. */
+i64 task_signal(i64 pid, i64 sig)
+{
+    if (!scheduler_active || current < 0)
+        return -1;
+    if (pid < 0 || pid >= TASK_MAX || !tasks[pid].alive)
+        return -1;
+    if (sig < 1 || sig > XHG_SIG_MAX)
+        return -1;
+
+    if (tasks[pid].handlers[sig - 1] == 0) {
+        if (pid == current)              /* no handler, self: die now */
+            task_finish(XHG_EXIT_SIGNALED);   /* noreturn */
+        tasks[pid].kill_pending = 1;
+        return 0;
+    }
+    if (tasks[pid].pending_sig > 0)
+        return -1;                       /* one pending signal at a time */
+    tasks[pid].pending_sig = (i32)sig;
+    return 0;
+}
+
+/* SIGRET: leave the handler, restore the interrupted frame. Noreturn;
+ * runs on the RSP0 stack with IF=0 (inside the syscall gate). */
+void task_sigret(void)
+{
+    if (!scheduler_active || current < 0)
+        user_exit_trampoline();          /* noreturn: stray SIGRET */
+    tasks[current].in_handler = 0;
+    task_switch_asm((u64)&tasks[current].sigframe[0]);   /* noreturn */
+}
+
+/* ---- V0.10: blocking pipe read ---- */
+
+/* Park the current task until pipe_write wakes it. The caller's
+ * syscall frame (20 qwords at the top of RSP0) is rebuilt as an IRQ
+ * frame further down the kernel stack with RAX = ERESTART, so the
+ * task resumes in ring 3 right after the int $0x80 and the user
+ * wrapper retries. Returns -1 only when blocking is pointless (no
+ * other task could ever wake us); a successful park never returns. */
+i64 task_block_current(u64 *syscall_frame)
+{
+    if (!scheduler_active || current < 0)
+        return -1;
+    if (pick_next(current) < 0)
+        return -1;                       /* nobody to switch to */
+
+    /* snapshot the syscall frame first: the parked frame lands below
+     * the live kernel stack (stub frame + handler locals), so the
+     * writes must not touch anything still in use */
+    u64 snap[20];
+    for (int q = 0; q < 20; q++)
+        snap[q] = syscall_frame[q];
+
+    /* park 1 KiB below the stack top: the live syscall path (stub
+     * frame + syscall_int_handler + this function's own locals) sits
+     * in the top ~300 bytes, and switch_to below it never returns */
+    u64 *f = (u64 *)((tasks[current].ksp_top - 1024) & ~15ull);
+    for (int q = 0; q < FRAME_QWORDS; q++)
+        f[q] = 0;
+    for (int q = 0; q < 15; q++)
+        f[1 + q] = snap[q];
+    f[0]  = 0;                           /* vector */
+    f[15] = (u64)(i64)XHG_ERESTART;      /* RAX: restart the syscall */
+    f[16] = snap[15];                    /* RIP */
+    f[17] = snap[16];                    /* CS */
+    f[18] = snap[17];                    /* RFLAGS */
+    f[19] = snap[18];                    /* RSP */
+    f[20] = snap[19];                    /* SS */
+
+    tasks[current].ksp = (u64)f;
+    tasks[current].blocked = 1;
+    switch_to(pick_next(current));       /* noreturn */
+}
+
 /* BRK: user heap break inside the grow window. req == 0 queries;
  * growing moves the break (pages materialize via demand paging);
  * shrinking is ignored. Returns the (new) break. */
@@ -334,6 +483,11 @@ u64 pipe_write(const u8 *buf, u64 len)
         pipe_buf[pipe_head] = buf[n++];
         pipe_head = next;
     }
+    /* V0.10: wake every reader parked in PIPE_RB — each one retries
+     * the syscall on resume and sees the fresh bytes. */
+    for (int i = 0; i < TASK_MAX; i++)
+        if (tasks[i].alive && tasks[i].blocked)
+            tasks[i].blocked = 0;
     return n;
 }
 
@@ -361,6 +515,11 @@ static void task_launch_slot0(u64 entry)
     tasks[0].zombie = 0;
     tasks[0].kill_pending = 0;
     tasks[0].parent = -1;
+    tasks[0].pending_sig = -1;
+    tasks[0].in_handler = 0;
+    tasks[0].blocked = 0;
+    for (int s = 0; s < XHG_SIG_MAX; s++)
+        tasks[0].handlers[s] = 0;
 
     /* synthetic IRQ frame at the stack bottom, 16-byte aligned */
     u64 *f = (u64 *)((tasks[0].ksp_top - FRAME_BYTES) & ~15ull);

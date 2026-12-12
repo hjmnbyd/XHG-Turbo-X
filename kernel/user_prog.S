@@ -1,61 +1,84 @@
-/* XHG Turbo X V0.9 — embedded ring-3 programs (lingguang rewrite).
- * build.sh compiles the user/*.c demos into flat binaries and this
- * file glues them into the kernel image. The shell copies one of them
- * to 0x02000000 and iretq's into it:
+/* XHG Turbo X V0.10 — embedded ring-3 programs (lingguang rewrite).
+ * build.sh compiles the user demos into ELF64 executables and
+ * this file glues the whole images into the kernel. The shell runs
+ * them through the ELF loader (kernel/elf.c): segments land at their
+ * p_vaddr and the entry point comes from e_entry — no more flat
+ * binaries and no hardcoded 0x02000000.
  *   run hello    -> hello    (user_prog_start)
  *   run crash    -> crash    (user_crash_start)
  *   run grow     -> grow     (user_grow_start)
- *   run wait     -> waitdemo (user_wait_start)
- *   run kill     -> killdemo (user_kill_start)
  *   run brk      -> brkdemo  (user_brk_start)
- *   tasks        -> forkdemo (user_fork_start, forks a child itself)
+ *   run fs       -> fsdemo   (user_fs_start)
+ *   tasks fork   -> forkdemo (user_fork_start, forks a child itself)
+ *   tasks wait   -> waitdemo (user_wait_start)
+ *   tasks kill   -> killdemo (user_kill_start)
+ *   tasks sig    -> sigdemo  (user_sig_start)
+ *   tasks pipeb  -> pipeb    (user_pipeb_start)
  *   runbg        -> bgdemo   (user_bg_start)
  */
 .section .rodata
 .globl user_prog_start
 user_prog_start:
-    .incbin "build/user_prog.bin"
+    .incbin "build/user/hello.elf"
 .globl user_prog_end
 user_prog_end:
 
 .globl user_fork_start
 user_fork_start:
-    .incbin "build/user_forkdemo.bin"
+    .incbin "build/user/forkdemo.elf"
 .globl user_fork_end
 user_fork_end:
 
 .globl user_crash_start
 user_crash_start:
-    .incbin "build/user_crash.bin"
+    .incbin "build/user/crash.elf"
 .globl user_crash_end
 user_crash_end:
 
 .globl user_grow_start
 user_grow_start:
-    .incbin "build/user_grow.bin"
+    .incbin "build/user/grow.elf"
 .globl user_grow_end
 user_grow_end:
 
 .globl user_wait_start
 user_wait_start:
-    .incbin "build/user_waitdemo.bin"
+    .incbin "build/user/waitdemo.elf"
 .globl user_wait_end
 user_wait_end:
 
 .globl user_kill_start
 user_kill_start:
-    .incbin "build/user_killdemo.bin"
+    .incbin "build/user/killdemo.elf"
 .globl user_kill_end
 user_kill_end:
 
 .globl user_brk_start
 user_brk_start:
-    .incbin "build/user_brkdemo.bin"
+    .incbin "build/user/brkdemo.elf"
 .globl user_brk_end
 user_brk_end:
 
 .globl user_bg_start
 user_bg_start:
-    .incbin "build/user_bgdemo.bin"
+    .incbin "build/user/bgdemo.elf"
 .globl user_bg_end
 user_bg_end:
+
+.globl user_sig_start
+user_sig_start:
+    .incbin "build/user/sigdemo.elf"
+.globl user_sig_end
+user_sig_end:
+
+.globl user_pipeb_start
+user_pipeb_start:
+    .incbin "build/user/pipeb.elf"
+.globl user_pipeb_end
+user_pipeb_end:
+
+.globl user_fs_start
+user_fs_start:
+    .incbin "build/user/fsdemo.elf"
+.globl user_fs_end
+user_fs_end:

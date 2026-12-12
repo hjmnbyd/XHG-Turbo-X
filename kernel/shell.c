@@ -1,8 +1,9 @@
-/* XHG Turbo X V0.9 — interactive shell (lingguang rewrite).
+/* XHG Turbo X V0.10 — interactive shell (lingguang rewrite).
  * Reads a line from the PS/2 keyboard (echo + backspace), tokenizes it
  * into argc/argv, and dispatches the built-in command set. Runs forever.
- * V0.9 adds: run <name> (six embedded programs), runbg — a background
- * ring-3 task while the shell keeps polling commands — and jobs.
+ * V0.10 adds: run fs (ramfs demo), tasks sig / tasks pipeb, and the
+ * ELF loader — every embedded program is now a real ELF64 image whose
+ * entry point comes from e_entry.
  */
 #include "xhg.h"
 
@@ -48,9 +49,9 @@ static void cmd_help(void)
     console_puts("  uptime  - seconds since boot (PIT ~100Hz)\n");
     console_puts("  meminfo - kernel heap usage\n");
     console_puts("  run <name> - run a ring-3 demo:\n");
-    console_puts("     hello | crash | grow | brk\n");
+    console_puts("     hello | crash | grow | brk | fs\n");
     console_puts("  tasks [name] - scheduler demos:\n");
-    console_puts("     fork (default) | wait | kill\n");
+    console_puts("     fork (default) | wait | kill | sig | pipeb\n");
     console_puts("  runbg   - background task; shell stays live\n");
     console_puts("  jobs    - background task status\n");
     console_puts("  clear   - clear the screen\n");
@@ -79,13 +80,18 @@ extern const u8 user_brk_start[];
 extern const u8 user_brk_end[];
 extern const u8 user_bg_start[];
 extern const u8 user_bg_end[];
+extern const u8 user_sig_start[];
+extern const u8 user_sig_end[];
+extern const u8 user_pipeb_start[];
+extern const u8 user_pipeb_end[];
+extern const u8 user_fs_start[];
+extern const u8 user_fs_end[];
 
-static void load_prog(const u8 *start, const u8 *end)
+/* V0.10: load an embedded ELF64 image and report its entry point.
+ * Returns 0 and sets *entry on success, -1 on a malformed image. */
+static int load_prog(const u8 *start, const u8 *end, u64 *entry)
 {
-    u64 size = (u64)(end - start);
-    u8 *dst = (u8 *)0x02000000ull;
-    for (u64 i = 0; i < size; i++)
-        dst[i] = start[i];
+    return elf_load(start, (u64)(end - start), entry);
 }
 
 struct prog {
@@ -99,6 +105,7 @@ static const struct prog progs[] = {
     { "crash", user_crash_start, user_crash_end },
     { "grow",  user_grow_start,  user_grow_end  },
     { "brk",   user_brk_start,   user_brk_end   },
+    { "fs",    user_fs_start,    user_fs_end    },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 
@@ -115,17 +122,21 @@ static void cmd_run(const char *name)
     if (start == 0) {
         console_puts("run: unknown program '");
         console_puts(name);
-        console_puts("' (try hello crash grow brk)\n");
+        console_puts("' (try hello crash grow brk fs)\n");
         return;
     }
 
-    console_puts("run: loading ");
-    put_u64((u64)(end - start));
-    console_puts(" bytes at 0x02000000, dropping to ring 3...\n");
+    u64 entry = 0;
+    if (load_prog(start, end, &entry) != 0) {
+        console_puts("run: not a valid ELF64 image\n");
+        return;
+    }
+    console_puts("run: ELF loaded, entry ");
+    console_puthex(entry);
+    console_puts(", dropping to ring 3...\n");
 
-    load_prog(start, end);
     user_rsp0_reset();
-    user_go(0x02000000ull, 0x02400000ull);
+    user_go(entry, 0x02400000ull);
 
     console_puts("run: back in kernel, user exit code = ");
     put_i64(xhg_exit_code);
@@ -141,19 +152,29 @@ static void cmd_tasks(const char *name)
     } else if (xhg_streq(name, "kill")) {
         start = user_kill_start;
         end   = user_kill_end;
+    } else if (xhg_streq(name, "sig")) {
+        start = user_sig_start;
+        end   = user_sig_end;
+    } else if (xhg_streq(name, "pipeb")) {
+        start = user_pipeb_start;
+        end   = user_pipeb_end;
     } else if (!xhg_streq(name, "fork")) {
         console_puts("tasks: unknown demo '");
         console_puts(name);
-        console_puts("' (try fork wait kill)\n");
+        console_puts("' (try fork wait kill sig pipeb)\n");
         return;
     }
 
+    u64 entry = 0;
+    if (load_prog(start, end, &entry) != 0) {
+        console_puts("tasks: not a valid ELF64 image\n");
+        return;
+    }
     console_puts("tasks: ");
     console_puts(name);
     console_puts(" demo, quantum 15 ticks...\n");
-    load_prog(start, end);
     user_rsp0_reset();
-    tasks_go(0x02000000ull);         /* parks the shell stack, iretq's
+    tasks_go(entry);                 /* parks the shell stack, iretq's
                                       * into task 0; the task layer
                                       * trampolines back here */
     console_puts("tasks: all tasks done, back in kernel\n");
@@ -172,10 +193,14 @@ static void cmd_runbg(void)
         return;
     }
     console_puts("runbg: bg demo launched, shell stays live (type commands)\n");
-    load_prog(user_bg_start, user_bg_end);
+    u64 entry = 0;
+    if (load_prog(user_bg_start, user_bg_end, &entry) != 0) {
+        console_puts("runbg: not a valid ELF64 image\n");
+        return;
+    }
     user_rsp0_reset();
     bg_busy = 1;
-    tasks_go_bg(0x02000000ull);      /* returns on every yield-back
+    tasks_go_bg(entry);              /* returns on every yield-back
                                       * and for good when the task
                                       * exits */
     while (task_bg_active()) {

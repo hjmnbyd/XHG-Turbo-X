@@ -1,12 +1,13 @@
-/* XHG Turbo X V0.9 — native XHG64 system calls (lingguang rewrite).
+/* XHG Turbo X V0.10 — native XHG64 system calls (lingguang rewrite).
  * Deliberately not Linux numbers: this tree has no compatibility layer.
- * V0.9: WAIT (zombie reaping), KILL (async terminate), BRK (user heap).
+ * V0.10: SIGNAL/SIGRET (user-space handlers), PIPE_RB (blocking read
+ * with ERESTART restart), FSAVE/FLOAD/FLS (ramfs).
  * EXIT from ring 3 unwinds back onto the kernel stack via the exit
  * trampoline; EXIT from kernel side stays a halt.
  */
 #include "xhg.h"
 
-static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
+static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
 {
     switch (nr) {
     case XHG_SYS_WRITE:
@@ -31,6 +32,20 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
         return (u64)task_kill((i64)a1);
     case XHG_SYS_BRK:
         return task_brk(a1);
+    case XHG_SYS_SIGNAL:
+        /* a3 != 0 registers the handler (self); a3 == 0 raises */
+        if (a3 != 0)
+            return (u64)task_sigaction((i64)a2, a3);
+        return (u64)task_signal((i64)a1, (i64)a2);
+    case XHG_SYS_PIPE_RB:
+        return (u64)XHG_ENOSYS;          /* handled in the int gate */
+    case XHG_SYS_FSAVE:
+        return (u64)ramfs_save((const char *)a1, (const u8 *)a2, a3);
+    case XHG_SYS_FLOAD:
+        return (u64)ramfs_load((const char *)a1, (u8 *)a2, a3);
+    case XHG_SYS_FLS:
+        ramfs_ls();
+        return XHG_OK;
     default:
         return (u64)XHG_ENOSYS;
     }
@@ -45,6 +60,7 @@ void syscall_int_handler(u64 *frame)
     u64 nr = frame[14];
     u64 a1 = frame[9];
     u64 a2 = frame[10];
+    u64 a3 = frame[11];
 
     if (nr == XHG_SYS_EXIT) {
         xhg_exit_code = (i32)a1;
@@ -60,7 +76,24 @@ void syscall_int_handler(u64 *frame)
         frame[14] = (u64)task_fork(frame);
         return;
     }
-    frame[14] = syscall_dispatch(nr, a1, a2);
+    if (nr == XHG_SYS_SIGRET) {
+        /* SIGRET never returns: the interrupted frame comes back
+         * out of the task struct. */
+        task_sigret();
+    }
+    if (nr == XHG_SYS_PIPE_RB) {
+        /* Non-blocking fast path first; an empty pipe parks the
+         * caller on its kernel stack (RAX = ERESTART) — also
+         * noreturn. -1 means "cannot block": report it to the user. */
+        u64 n = pipe_read((u8 *)a1, a2);
+        if (n > 0) {
+            frame[14] = n;
+            return;
+        }
+        frame[14] = (u64)task_block_current(frame);
+        return;
+    }
+    frame[14] = syscall_dispatch(nr, a1, a2, a3);
 }
 
 /* kernel-side call (debug/completeness; the shell never uses it) */
@@ -73,5 +106,5 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
         for (;;)
             asm volatile("hlt");
     }
-    return syscall_dispatch(nr, a1, a2);
+    return syscall_dispatch(nr, a1, a2, 0);
 }
