@@ -10,7 +10,10 @@ mkdir -p build
 rm -f build/*.o build/*.elf build/*.bin
 
 echo "[1/4] Assembling 64-bit entry..."
-"$CC" $CFLAGS -c kernel/entry.S -o build/entry.o
+for f in kernel/*.S; do
+    base=$(basename "$f" .S)
+    "$CC" $CFLAGS -c "$f" -o "build/$base.o"
+done
 
 echo "[2/4] Compiling kernel C sources..."
 for f in kernel/*.c; do

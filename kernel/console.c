@@ -204,3 +204,30 @@ u64 console_write(const char *s, u64 len)
         console_putc(s[i]);
     return len;
 }
+
+void console_clear(void)
+{
+    for (int r = 0; r < ROWS; r++)
+        fb_clear_row(r);
+    cur_row = 0;
+    cur_col = 0;
+}
+
+void console_puthex(u64 v)
+{
+    static const char hexd[] = "0123456789abcdef";
+    char buf[19];
+    int i = 0;
+    buf[i++] = '0';
+    buf[i++] = 'x';
+    int started = 0;
+    for (int s = 60; s >= 0; s -= 4) {
+        u8 d = (u8)((v >> s) & 0xF);
+        if (d || started || s == 0) {
+            buf[i++] = hexd[d];
+            started = 1;
+        }
+    }
+    buf[i] = 0;
+    console_puts(buf);
+}

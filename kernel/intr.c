@@ -1,0 +1,142 @@
+/* XHG Turbo X V0.5 — interrupts: IDT, PIC, PIT clock, PS/2 keyboard.
+ * lingguang rewrite. Exceptions panic to serial+screen and halt; IRQ0
+ * ticks the kernel clock, IRQ1 feeds the keyboard ring buffer.
+ */
+#include "xhg.h"
+
+static inline void outb(u16 p, u8 v){ asm volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
+static inline void outw(u16 p, u16 v){ asm volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
+static inline u8   inb(u16 p){ u8 v; asm volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
+
+/* ---- IDT ---- */
+struct idt_entry {
+    u16 offset_low;
+    u16 selector;
+    u8  ist;
+    u8  access;
+    u16 offset_mid;
+    u32 offset_high;
+    u32 reserved;
+} __attribute__((packed));
+
+static struct idt_entry idt[256];
+
+static void idt_set(int vec, void *stub)
+{
+    u64 a = (u64)stub;
+    idt[vec].offset_low  = (u16)a;
+    idt[vec].selector    = 0x18;   /* 64-bit kernel code segment */
+    idt[vec].ist         = 0;
+    idt[vec].access      = 0x8E;   /* present | ring0 | interrupt gate */
+    idt[vec].offset_mid  = (u16)(a >> 16);
+    idt[vec].offset_high = (u32)(a >> 32);
+    idt[vec].reserved    = 0;
+}
+
+extern const void *intr_stub_table[256];
+
+void intr_init(void)
+{
+    for (int i = 0; i < 256; i++)
+        idt_set(i, (void *)intr_stub_table[i]);
+
+    struct { u16 limit; u64 base; } __attribute__((packed)) idtr = {
+        sizeof(idt) - 1, (u64)idt
+    };
+    asm volatile("lidt %0" :: "m"(idtr));
+
+    /* Remap the PIC: master 0x20-0x27, slave 0x28-0x2F, all unmasked. */
+    outb(0x20, 0x11); outb(0xA0, 0x11);
+    outb(0x21, 0x20); outb(0xA1, 0x28);
+    outb(0x21, 0x04); outb(0xA1, 0x02);
+    outb(0x21, 0x01); outb(0xA1, 0x01);
+    outb(0x21, 0x00); outb(0xA1, 0x00);
+
+    /* PIT: channel 0, rate generator, ~100 Hz. */
+    outb(0x43, 0x36);
+    outb(0x40, 11932 & 0xFF);
+    outb(0x40, 11932 >> 8);
+}
+
+/* ---- panic path ----
+ * Frame layout (see intr_asm.S): the stub pushes the vector LAST, so
+ * it sits at frame[0]; GPRs occupy frame[1..15] (r15..rax), then
+ * frame[16]=err code, frame[17]=RIP.
+ */
+void intr_exc_handler(u64 *frame)
+{
+    console_puts("\n*** PANIC: exception ");
+    console_puthex(frame[0]);
+    console_puts(" err ");
+    console_puthex(frame[16]);
+    console_puts(" at RIP ");
+    console_puthex(frame[17]);
+    console_puts(" - system halted\n");
+    for (;;)
+        asm volatile("cli; hlt");
+}
+
+/* ---- keyboard: set-1 scancodes -> ASCII, ring buffer ---- */
+#define KBD_BUF 256
+static volatile u8  kbd_buf[KBD_BUF];
+static volatile u32 kbd_head, kbd_tail;
+
+static const char scan2ascii[128] = {
+    0, 0, '1','2','3','4','5','6','7','8','9','0','-','=','\b','\t',
+    'q','w','e','r','t','y','u','i','o','p','[',']','\n', 0,
+    'a','s','d','f','g','h','j','k','l',';','\'','`', 0, '\\',
+    'z','x','c','v','b','n','m',',','.','/', 0, '*', 0, ' ', 0,
+};
+
+static int kbd_poll(void)
+{
+    if (kbd_head == kbd_tail)
+        return -1;
+    u8 c = kbd_buf[kbd_tail];
+    kbd_tail = (kbd_tail + 1) % KBD_BUF;
+    return c;
+}
+
+int keyboard_getchar(void)   /* blocking */
+{
+    int c;
+    for (;;) {
+        asm volatile("sti; hlt; cli");
+        c = kbd_poll();
+        if (c >= 0)
+            return c;
+    }
+}
+
+/* ---- IRQ dispatch ---- */
+void intr_irq_handler(u64 *frame)
+{
+    u64 irq = frame[0];
+    (void)frame;
+    if (irq == 0) {
+        xhg_ticks++;
+        outb(0x20, 0x20);
+        return;
+    }
+    if (irq == 1) {
+        u8 st = inb(0x64);
+        if (st & 0x01) {
+            u8 sc = inb(0x60);
+            if (!(sc & 0x80)) {          /* make code only */
+                char c = (sc < 128) ? scan2ascii[sc] : 0;
+                if (c) {
+                    u32 next = (kbd_head + 1) % KBD_BUF;
+                    if (next != kbd_tail) {
+                        kbd_buf[kbd_head] = (u8)c;
+                        kbd_head = next;
+                    }
+                }
+            }
+        }
+        outb(0x20, 0x20);
+        return;
+    }
+    /* other IRQs: EOI both controllers conservatively */
+    outb(0xA0, 0x20);
+    outb(0x20, 0x20);
+}

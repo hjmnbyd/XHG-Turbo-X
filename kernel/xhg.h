@@ -1,6 +1,6 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * V0.4: lingguang rewrite. Self-lit framebuffer console (Bochs dispi)
- * + serial console, boot-ledger self-clearing. No Linux ABI by design.
+ * V0.5: lingguang rewrite. Real interrupts (IDT + PIC + PIT clock +
+ * PS/2 keyboard) and an interactive shell on top of the V0.4 console.
  */
 #pragma once
 
@@ -14,8 +14,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 4
-#define XHG_VERSION_STRING "XHG Turbo X V0.4"
+#define XHG_VERSION_MINOR 5
+#define XHG_VERSION_STRING "XHG Turbo X V0.5"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -40,6 +40,15 @@ void console_init(void);
 void console_putc(char c);
 void console_puts(const char *s);
 u64  console_write(const char *s, u64 len);
+void console_clear(void);
+void console_puthex(u64 v);
+
+/* intr.c */
+void intr_init(void);
+int  keyboard_getchar(void);   /* blocking */
+
+/* shell.c */
+void shell_run(void);
 
 /* ledger.c — boot ledger self-clearing (ATA PIO, LBA 450) */
 void ledger_clear(void);
