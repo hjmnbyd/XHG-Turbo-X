@@ -1,7 +1,8 @@
-/* XHG Turbo X V0.10 — ramfs demo (lingguang rewrite).
+/* XHG Turbo X V0.11 — ramfs demo (lingguang rewrite).
  * Saves a file, loads it back and verifies byte-for-byte, lists the
- * ramfs, adds a second file and lists again. Runs as a plain ring-3
- * program (no scheduler needed). Exit 42 on success, 3 on mismatch.
+ * ramfs, adds a second file and lists again, then deletes it (FDEL,
+ * V0.11) and verifies it is gone. Runs as a plain ring-3 program (no
+ * scheduler needed). Exit 42 on success, 3 on mismatch.
  */
 typedef unsigned long u64;
 typedef unsigned int u32;
@@ -22,6 +23,7 @@ static i64 sys4(u64 nr, u64 a1, u64 a2, u64 a3)
 #define SYS_FSAVE 16
 #define SYS_FLOAD 17
 #define SYS_FLS   18
+#define SYS_FDEL  24
 
 static void put_str(const char *s)
 {
@@ -90,6 +92,21 @@ void _start(u64 id)
     sys4(SYS_FSAVE, (u64)"notes.txt", (u64)"second file", 11);
     put_str("[fsdemo] after the second save:\n");
     sys4(SYS_FLS, 0, 0, 0);
+
+    /* V0.11: delete notes.txt and verify it is gone */
+    if (sys4(SYS_FDEL, (u64)"notes.txt", 0, 0) != 0) {
+        put_str("[fsdemo] delete failed\n");
+        sys4(SYS_EXIT, 4, 0, 0);
+        return;
+    }
+    put_str("[fsdemo] deleted notes.txt, listing:\n");
+    sys4(SYS_FLS, 0, 0, 0);
+    if (sys4(SYS_FLOAD, (u64)"notes.txt", (u64)buf, 64) != -1) {
+        put_str("[fsdemo] deleted file still readable!\n");
+        sys4(SYS_EXIT, 5, 0, 0);
+        return;
+    }
+    put_str("[fsdemo] deleted file reads -1 (gone)\n");
 
     put_str("[fsdemo] done\n");
     sys4(SYS_EXIT, 42, 0, 0);

@@ -1,15 +1,16 @@
-/* XHG Turbo X V0.10 — in-kernel ram filesystem (lingguang rewrite).
- * A toy flat store: 8 files, 12-byte names, 512-byte contents, all
+/* XHG Turbo X V0.11 — in-kernel ram filesystem (lingguang rewrite).
+ * A toy flat store: 16 files, 12-byte names, 1024-byte contents, all
  * backed by BSS — everything is lost on reboot, which is the point of
  * a ramfs. FSAVE overwrites an existing file with the same name or
- * takes the next free slot; FLOAD copies min(len, max) bytes back.
- * The kernel prints the listing for FLS directly on the console.
+ * takes the next free slot; FLOAD copies min(len, max) bytes back;
+ * FDEL (V0.11) frees a slot by name. The kernel prints the listing
+ * for FLS directly on the console.
  */
 #include "xhg.h"
 
-#define RAMFS_FILES 8
+#define RAMFS_FILES 16
 #define RAMFS_NAME  12
-#define RAMFS_SIZE  512
+#define RAMFS_SIZE  1024
 
 struct ramfile {
     u8  used;
@@ -74,6 +75,19 @@ i64 ramfs_load(const char *name, u8 *buf, u64 max)
     for (u64 k = 0; k < n; k++)
         buf[k] = files[i].data[k];
     return (i64)n;
+}
+
+/* V0.11: remove a file by name. 0 on success, -1 when absent. */
+i64 ramfs_del(const char *name)
+{
+    if (name == 0)
+        return -1;
+    int i = find_file(name);
+    if (i < 0)
+        return -1;
+    files[i].used = 0;
+    files[i].len = 0;
+    return 0;
 }
 
 void ramfs_ls(void)

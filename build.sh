@@ -1,5 +1,5 @@
 #!/bin/sh
-# XHG Turbo X V0.10 freestanding 64-bit kernel build (lingguang rewrite).
+# XHG Turbo X V0.11 freestanding 64-bit kernel build (lingguang rewrite).
 # User programs are linked as ELF64 and embedded whole; the kernel's
 # ELF loader (kernel/elf.c) parses them at run time.
 set -eu
@@ -13,7 +13,7 @@ mkdir -p build build/user
 rm -f build/*.o build/*.elf build/*.bin build/user/*.o build/user/*.elf build/user/*.bin
 
 echo "[0/4] Building ring-3 user programs (ELF64)..."
-for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo pipeb fsdemo; do
+for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo pipeb fsdemo pingpong alarmdemo priodemo argsdemo; do
     "$CC" $UCFLAGS -c "user/$src.c" -o "build/user/$src.o"
     ld -T user/link.ld -o "build/user/$src.elf" "build/user/$src.o"
 done

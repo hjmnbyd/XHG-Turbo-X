@@ -1,16 +1,21 @@
-/* XHG Turbo X V0.10 — dynamic tasks: fork, pipe IPC, scheduler
- * (lingguang rewrite). Extends V0.9's wait/kill/brk/background with:
+/* XHG Turbo X V0.11 — dynamic tasks: fork, pipes, priorities, alarms
+ * (lingguang rewrite). On top of V0.10's signals/blocking pipe/ramfs:
  *
- *   - SIGNAL/SIGRET: user-space signal handlers. SIGNAL(pid, sig)
- *     marks a pending signal; the target's next ring-3 timer tick
- *     saves its whole trapframe into the task struct and jumps into
- *     the registered handler (RIP=handler, RDI=sig). SIGRET restores
- *     the saved frame — the interrupted code never notices. A signal
- *     without a handler terminates the task like KILL.
- *   - PIPE_RB: blocking pipe read. An empty pipe parks the caller on
- *     its kernel stack with RAX=ERESTART; pipe_write wakes every
- *     parked reader, which retries the syscall and gets the data.
- *     pick_next skips parked tasks, so a blocked reader costs nothing.
+ *   - Multiple pipes: a 4-entry pipe table (pipe 0 = the old global
+ *     pipe, always valid; 1..3 allocated via PIPE_NEW). PIPE_PUT/GET
+ *     are the non-blocking pair, PIPE_GB blocks like PIPE_RB, PIPE_DEL
+ *     frees a pipe and wakes its parked readers (they retry and see
+ *     -1). Tasks park per-pipe (blocked_pipe), so a write only wakes
+ *     the readers of that pipe.
+ *   - Priorities: NICE sets prio 0..3 (3 = highest). pick_next picks
+ *     the highest-prio runnable task (ties rotate in slot order), and
+ *     the timer tick only preempts when the best candidate is at least
+ *     as important as the runner. fork inherits the parent's prio.
+ *   - Alarms: ALARM(delay, sig) arms a one-shot timer; at the target
+ *     tick the task's ring-3 tick delivers the signal like SIGNAL
+ *     (handler required, else the task dies). delay 0 cancels.
+ *   - argv launch: slot 0 is born with RDI=argc, RSI=argv and RSP
+ *     pointing at a caller-built argument block on the user stack.
  *
  * Task i's user stack: top = 0x02400000 + i*2MiB, region exactly one
  * 2MiB PD entry below the top, all inside the user window below the
@@ -30,6 +35,7 @@
 #define STACK_STRIDE    0x200000ull
 
 #define PIPE_CAP        256
+#define PIPE_COUNT      4           /* pipe 0 = legacy global pipe */
 
 /* exit codes with special meaning for WAIT */
 #define XHG_EXIT_SIGNALED (-2)      /* killed via KILL */
@@ -48,7 +54,11 @@ struct task {
     i32  pending_sig;     /* -1 = none, else 1..XHG_SIG_MAX */
     int  in_handler;      /* running a handler: no nested delivery */
     u64  sigframe[FRAME_QWORDS]; /* interrupted frame, kept for SIGRET */
-    int  blocked;         /* parked in PIPE_RB, skipped by pick_next */
+    int  blocked_pipe;    /* -1 = running, else parked on this pipe */
+    /* V0.11: alarm + priority */
+    i64  alarm_at;        /* tick the alarm fires at, 0 = disarmed */
+    i32  alarm_sig;       /* signal to deliver then */
+    u8   prio;            /* 0..3, 3 = highest */
 };
 
 static struct task tasks[TASK_MAX];
@@ -57,9 +67,19 @@ static int  scheduler_active = 0;
 static int  bg_mode          = 0;   /* shell parked in the poll loop */
 static u64  slice_ticks      = 0;
 
-/* pipe: single global ring buffer */
-static u8  pipe_buf[PIPE_CAP];
-static u32 pipe_head, pipe_tail;
+/* pipe table: pipe 0 is the legacy global pipe and is always valid */
+struct pipe {
+    u8  used;
+    u32 head, tail;
+    u8  buf[PIPE_CAP];
+};
+static struct pipe pipes[PIPE_COUNT] = { { .used = 1 } };
+
+static int pipe_valid(i64 id)
+{
+    return id >= 0 && id < PIPE_COUNT &&
+           (id == 0 || pipes[id].used);
+}
 
 /* user heap break (BRK), inside the demand-paging window */
 static u64 user_brk = USER_GROW_BASE;
@@ -98,12 +118,17 @@ int task_scheduler_active(void)
     return scheduler_active;
 }
 
+/* V0.11: highest prio wins; ties rotate in slot order after `from`.
+ * Blocked tasks (parked on a pipe) are skipped. */
 static int pick_next(int from)
 {
-    for (int i = 1; i < TASK_MAX; i++) {
-        int n = (from + i) % TASK_MAX;
-        if (tasks[n].alive && !tasks[n].blocked)
-            return n;
+    for (int p = 3; p >= 0; p--) {
+        for (int i = 1; i < TASK_MAX; i++) {
+            int n = (from + i) % TASK_MAX;
+            if (tasks[n].alive && tasks[n].blocked_pipe < 0 &&
+                tasks[n].prio == p)
+                return n;
+        }
     }
     return -1;
 }
@@ -134,7 +159,9 @@ static void zombify(int me, i64 code)
     tasks[me].kill_pending = 0;
     tasks[me].pending_sig = -1;
     tasks[me].in_handler = 0;
-    tasks[me].blocked = 0;
+    tasks[me].blocked_pipe = -1;
+    tasks[me].alarm_at = 0;
+    tasks[me].alarm_sig = 0;
     /* ksp_top stays nonzero: the slot is held until WAIT reaps it */
 
     for (int i = 0; i < TASK_MAX; i++) {
@@ -163,7 +190,10 @@ static void clear_slot(int i)
     tasks[i].kill_pending = 0;
     tasks[i].pending_sig = -1;
     tasks[i].in_handler = 0;
-    tasks[i].blocked = 0;
+    tasks[i].blocked_pipe = -1;
+    tasks[i].alarm_at = 0;
+    tasks[i].alarm_sig = 0;
+    tasks[i].prio = 0;
     for (int s = 0; s < XHG_SIG_MAX; s++)
         tasks[i].handlers[s] = 0;
 }
@@ -183,7 +213,7 @@ static void __attribute__((noreturn)) task_finish(i64 code)
     /* Nothing runnable left: any still-blocked readers can never be
      * woken again — free their stacks and drop the slots. */
     for (int i = 0; i < TASK_MAX; i++) {
-        if (tasks[i].alive && tasks[i].blocked) {
+        if (tasks[i].alive && tasks[i].blocked_pipe >= 0) {
             kfree((void *)(tasks[i].ksp_top - KSTACK_SIZE));
             clear_slot(i);
         }
@@ -212,6 +242,27 @@ void task_timer_tick(u64 *frame)
         return;
     if ((frame[17] & 3) != 3)
         return;
+
+    /* V0.11: alarm check, before signal delivery. A fired alarm with
+     * a handler becomes a pending signal (one at a time); without a
+     * handler the task dies like an unhandled SIGNAL. */
+    if (tasks[current].alarm_sig > 0 &&
+        xhg_ticks >= (u64)tasks[current].alarm_at) {
+        int asig = tasks[current].alarm_sig;
+        tasks[current].alarm_sig = 0;
+        tasks[current].alarm_at = 0;
+        if (tasks[current].handlers[asig - 1] != 0) {
+            if (tasks[current].pending_sig < 0)
+                tasks[current].pending_sig = (i32)asig;
+        } else {
+            console_puts("\n*** task ");
+            console_puthex((u64)current);
+            console_puts(": alarm signal ");
+            console_puthex((u64)asig);
+            console_puts(" without a handler - killed\n");
+            task_finish(XHG_EXIT_SIGNALED);         /* noreturn */
+        }
+    }
 
     /* V0.10: deliver a pending signal before anything else. Only
      * ring-3 frames get a handler jump, and never while one is
@@ -251,7 +302,9 @@ void task_timer_tick(u64 *frame)
         return;
 
     int next = pick_next(current);
-    if (next >= 0) {
+    /* V0.11: preemption is priority-aware — only switch when the best
+     * candidate is at least as important as the runner. */
+    if (next >= 0 && tasks[next].prio >= tasks[current].prio) {
         tasks[current].ksp = (u64)frame;        /* park the live frame */
         switch_to(next);                        /* noreturn */
     }
@@ -261,7 +314,7 @@ void task_timer_tick(u64 *frame)
         tasks[current].ksp = (u64)frame;
         shell_resume_asm();                     /* noreturn */
     }
-    /* alone and not in bg mode: keep running */
+    /* alone (or outranked) and not in bg mode: keep running */
 }
 
 /* FORK: clone the caller into a free slot. parent_frame is the syscall
@@ -298,7 +351,10 @@ i64 task_fork(u64 *parent_frame)
     child->parent = current;
     child->pending_sig = -1;
     child->in_handler = 0;
-    child->blocked = 0;
+    child->blocked_pipe = -1;
+    child->alarm_at = 0;
+    child->alarm_sig = 0;
+    child->prio = parent->prio;   /* V0.11: priority is inherited */
     for (int s = 0; s < XHG_SIG_MAX; s++)
         child->handlers[s] = 0;   /* handlers are not inherited */
 
@@ -418,15 +474,47 @@ void task_sigret(void)
     task_switch_asm((u64)&tasks[current].sigframe[0]);   /* noreturn */
 }
 
+/* ---- V0.11: alarm + priority ---- */
+
+/* ALARM(delay, sig): arm a one-shot alarm for the caller. At the
+ * target tick the timer hook delivers `sig` like SIGNAL (handler
+ * required, else the task dies). delay == 0 cancels a pending alarm. */
+i64 task_alarm(i64 delay, i64 sig)
+{
+    if (!scheduler_active || current < 0)
+        return -1;
+    if (delay != 0 && (sig < 1 || sig > XHG_SIG_MAX))
+        return -1;
+    if (delay == 0) {
+        tasks[current].alarm_at = 0;
+        tasks[current].alarm_sig = 0;
+        return 0;
+    }
+    tasks[current].alarm_at = (i64)xhg_ticks + delay;
+    tasks[current].alarm_sig = (i32)sig;
+    return 0;
+}
+
+/* NICE(prio): set the caller's priority, 0..3 with 3 = highest. */
+i64 task_nice(i64 prio)
+{
+    if (!scheduler_active || current < 0)
+        return -1;
+    if (prio < 0 || prio > 3)
+        return -1;
+    tasks[current].prio = (u8)prio;
+    return 0;
+}
+
 /* ---- V0.10: blocking pipe read ---- */
 
-/* Park the current task until pipe_write wakes it. The caller's
- * syscall frame (20 qwords at the top of RSP0) is rebuilt as an IRQ
- * frame further down the kernel stack with RAX = ERESTART, so the
- * task resumes in ring 3 right after the int $0x80 and the user
+/* Park the current task until a write to pipe `pipe_id` wakes it. The
+ * caller's syscall frame (20 qwords at the top of RSP0) is rebuilt as
+ * an IRQ frame further down the kernel stack with RAX = ERESTART, so
+ * the task resumes in ring 3 right after the int $0x80 and the user
  * wrapper retries. Returns -1 only when blocking is pointless (no
  * other task could ever wake us); a successful park never returns. */
-i64 task_block_current(u64 *syscall_frame)
+i64 task_block_current(u64 *syscall_frame, int pipe_id)
 {
     if (!scheduler_active || current < 0)
         return -1;
@@ -457,7 +545,7 @@ i64 task_block_current(u64 *syscall_frame)
     f[20] = snap[19];                    /* SS */
 
     tasks[current].ksp = (u64)f;
-    tasks[current].blocked = 1;
+    tasks[current].blocked_pipe = pipe_id;
     switch_to(pick_next(current));       /* noreturn */
 }
 
@@ -471,38 +559,93 @@ u64 task_brk(u64 req)
     return user_brk;
 }
 
-/* ---- pipe: single global ring buffer, non-blocking ---- */
+/* ---- pipes: 4-entry table, pipe 0 = legacy global pipe ---- */
 
-u64 pipe_write(const u8 *buf, u64 len)
+/* V0.11: allocate a pipe (ids 1..3). -1 when the table is full. */
+i64 pipe_new(void)
 {
+    for (int i = 1; i < PIPE_COUNT; i++) {
+        if (!pipes[i].used) {
+            pipes[i].used = 1;
+            pipes[i].head = 0;
+            pipes[i].tail = 0;
+            return (i64)i;
+        }
+    }
+    return -1;
+}
+
+/* V0.11: free a pipe (1..3 only) and wake its parked readers — they
+ * retry the syscall and see -1 from the now-invalid id. */
+i64 pipe_del(i64 id)
+{
+    if (id <= 0 || id >= PIPE_COUNT || !pipes[id].used)
+        return -1;
+    pipes[id].used = 0;
+    pipes[id].head = 0;
+    pipes[id].tail = 0;
+    for (int i = 0; i < TASK_MAX; i++)
+        if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
+            tasks[i].blocked_pipe = -1;
+    return 0;
+}
+
+/* Write into pipe id; wakes only that pipe's parked readers.
+ * Returns bytes written, -1 on an invalid id. */
+i64 pipe_put(i64 id, const u8 *buf, u64 len)
+{
+    if (!pipe_valid(id))
+        return -1;
+    struct pipe *p = &pipes[id];
     u64 n = 0;
     while (n < len) {
-        u32 next = (pipe_head + 1) % PIPE_CAP;
-        if (next == pipe_tail)
+        u32 next = (p->head + 1) % PIPE_CAP;
+        if (next == p->tail)
             break;                            /* full */
-        pipe_buf[pipe_head] = buf[n++];
-        pipe_head = next;
+        p->buf[p->head] = buf[n++];
+        p->head = next;
     }
-    /* V0.10: wake every reader parked in PIPE_RB — each one retries
-     * the syscall on resume and sees the fresh bytes. */
     for (int i = 0; i < TASK_MAX; i++)
-        if (tasks[i].alive && tasks[i].blocked)
-            tasks[i].blocked = 0;
-    return n;
+        if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
+            tasks[i].blocked_pipe = -1;
+    return (i64)n;
+}
+
+/* Non-blocking read from pipe id. Returns bytes read, -1 on an
+ * invalid id, 0 when empty. */
+i64 pipe_read_from(i64 id, u8 *buf, u64 len)
+{
+    if (!pipe_valid(id))
+        return -1;
+    struct pipe *p = &pipes[id];
+    u64 n = 0;
+    while (n < len && p->tail != p->head) {
+        buf[n++] = p->buf[p->tail];
+        p->tail = (p->tail + 1) % PIPE_CAP;
+    }
+    return (i64)n;
+}
+
+i64 pipe_get(i64 id, u8 *buf, u64 len)
+{
+    return pipe_read_from(id, buf, len);
+}
+
+/* legacy global pipe (id 0) wrappers */
+u64 pipe_write(const u8 *buf, u64 len)
+{
+    return (u64)pipe_put(0, buf, len);
 }
 
 u64 pipe_read(u8 *buf, u64 len)
 {
-    u64 n = 0;
-    while (n < len && pipe_tail != pipe_head) {
-        buf[n++] = pipe_buf[pipe_tail];
-        pipe_tail = (pipe_tail + 1) % PIPE_CAP;
-    }
-    return n;
+    return (u64)pipe_read_from(0, buf, len);
 }
 
-/* Build slot 0 with a synthetic IRQ frame at the stack bottom. */
-static void task_launch_slot0(u64 entry)
+/* Build slot 0 with a synthetic IRQ frame at the stack bottom.
+ * V0.11: the frame carries the launch ABI — RDI=argc, RSI=argv,
+ * RSP=rsp (an argument block the shell built on the user stack). */
+static void task_launch_slot0(u64 entry, u64 rsp, u64 argc, u64 argv)
 {
     u8 *kstack = kmalloc(KSTACK_SIZE);
     if (kstack == 0) {
@@ -517,7 +660,10 @@ static void task_launch_slot0(u64 entry)
     tasks[0].parent = -1;
     tasks[0].pending_sig = -1;
     tasks[0].in_handler = 0;
-    tasks[0].blocked = 0;
+    tasks[0].blocked_pipe = -1;
+    tasks[0].alarm_at = 0;
+    tasks[0].alarm_sig = 0;
+    tasks[0].prio = 0;
     for (int s = 0; s < XHG_SIG_MAX; s++)
         tasks[0].handlers[s] = 0;
 
@@ -526,48 +672,51 @@ static void task_launch_slot0(u64 entry)
     for (int q = 0; q < FRAME_QWORDS; q++)
         f[q] = 0;
     f[0]  = 0;                              /* vector */
-    f[10] = 0;                              /* RDI = task id 0 */
+    f[10] = argc;                           /* RDI = argc */
+    f[11] = argv;                           /* RSI = argv */
     f[16] = entry;                          /* RIP */
     f[17] = 0x23;                           /* CS: user code */
     f[18] = 0x202;                          /* RFLAGS: IF | reserved */
-    f[19] = tasks[0].user_stack_top;        /* RSP */
+    f[19] = rsp;                            /* RSP: argument block */
     f[20] = 0x1B;                           /* SS: user data */
     tasks[0].ksp = (u64)f;
 }
 
 /* Launch the initial task (slot 0). The demo program forks the rest.
- * Called from the tasks_go wrapper, which has already parked the shell
- * stack — when every task is done, task_current_done() trampolines
- * straight back to cmd_tasks. */
-void tasks_start(u64 entry)
+ * Called from the tasks_go_argv wrapper, which has already parked the
+ * shell stack — when every task is done, task_current_done()
+ * trampolines straight back to cmd_tasks. */
+void tasks_start_argv(u64 entry, u64 rsp, u64 argc, u64 argv)
 {
     for (int i = 0; i < TASK_MAX; i++)          /* fresh table each run */
         clear_slot(i);
     bg_mode = 0;
-    task_launch_slot0(entry);
+    task_launch_slot0(entry, rsp, argc, argv);
     scheduler_active = 1;
     switch_to(0);                               /* noreturn into task 0 */
 }
 
 /* Background launch: same table + slot 0, but the timer tick hands the
  * CPU back to the parked shell poll loop every quantum. */
-void tasks_start_bg(u64 entry)
+void tasks_start_bg_argv(u64 entry, u64 rsp, u64 argc, u64 argv)
 {
     for (int i = 0; i < TASK_MAX; i++)
         clear_slot(i);
     bg_mode = 1;
-    task_launch_slot0(entry);
+    task_launch_slot0(entry, rsp, argc, argv);
     scheduler_active = 1;
     switch_to(0);                               /* noreturn into task 0 */
 }
 
-/* Switch back to the (single) background task. Noreturn: the tick
- * trampolines to the shell poll loop, task exit trampolines for good. */
+/* Switch back to the highest-priority background task. Noreturn: the
+ * tick trampolines to the shell poll loop, task exit trampolines for
+ * good. */
 void tasks_resume(void)
 {
-    for (int i = 0; i < TASK_MAX; i++) {
-        if (tasks[i].alive) {
-            switch_to(i);                       /* noreturn */
+    for (int p = 3; p >= 0; p--) {
+        for (int i = 0; i < TASK_MAX; i++) {
+            if (tasks[i].alive && tasks[i].prio == p)
+                switch_to(i);                   /* noreturn */
         }
     }
     /* nothing alive: the caller's loop checks task_bg_active() first */

@@ -1,8 +1,9 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * V0.10: lingguang rewrite. On top of V0.9's wait/kill/brk/background:
- * user-space signal handlers (SIGNAL/SIGRET), a blocking pipe read
- * (PIPE_RB with ERESTART restart), an in-kernel ram filesystem
- * (FSAVE/FLOAD/FLS), and a real ELF64 loader for embedded programs.
+ * V0.11: lingguang rewrite. On top of V0.10's signals/blocking pipe/
+ * ramfs/ELF loader: multiple named pipes with blocking reads both
+ * ways (PIPE_NEW/PUT/GET/GB/DEL), a bigger ramfs with delete
+ * (FDEL), program arguments (argc/argv launch ABI), timer alarms
+ * (ALARM) and task priorities (NICE).
  */
 #pragma once
 
@@ -16,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 10
-#define XHG_VERSION_STRING "XHG Turbo X V0.10"
+#define XHG_VERSION_MINOR 11
+#define XHG_VERSION_STRING "XHG Turbo X V0.11"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -49,7 +50,15 @@ typedef enum {
 #define XHG_SYS_FSAVE   16
 #define XHG_SYS_FLOAD   17
 #define XHG_SYS_FLS     18
-#define XHG_SYS_NR_MAX  XHG_SYS_FLS
+#define XHG_SYS_PIPE_NEW 19
+#define XHG_SYS_PIPE_PUT 20
+#define XHG_SYS_PIPE_GET 21
+#define XHG_SYS_PIPE_GB  22
+#define XHG_SYS_PIPE_DEL 23
+#define XHG_SYS_FDEL    24
+#define XHG_SYS_ALARM   25
+#define XHG_SYS_NICE    26
+#define XHG_SYS_NR_MAX  XHG_SYS_NICE
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -89,6 +98,7 @@ void  kmeminfo(void);
 /* user.c / user_asm.S — ring 3 support */
 void user_init(void);
 void user_go(u64 entry, u64 stack);     /* iretq into ring 3 */
+void user_go_argv(u64 entry, u64 rsp, u64 argc, u64 argv);
 void user_exit_trampoline(void);        /* noreturn: EXIT unwind */
 void user_rsp0_reset(void);             /* RSP0 back to the static top */
 void pd_allow_user(int pd_index);       /* flip one 2MiB PDE to user */
@@ -96,10 +106,10 @@ extern u64 xhg_gdt[7];
 extern u8  xhg_tss[104];                /* RSP0 lives at +4 (u32) */
 
 /* task.c — dynamic task scheduler (V0.9) */
-void tasks_go(u64 entry);               /* asm wrapper: park shell, launch */
-void tasks_start(u64 entry);            /* build slot 0, iretq into it */
-void tasks_go_bg(u64 entry);            /* asm wrapper: park shell, bg launch */
-void tasks_start_bg(u64 entry);         /* bg mode: shell polls while task runs */
+void tasks_go_argv(u64 entry, u64 rsp, u64 argc, u64 argv);
+void tasks_start_argv(u64 entry, u64 rsp, u64 argc, u64 argv);
+void tasks_go_bg_argv(u64 entry, u64 rsp, u64 argc, u64 argv);
+void tasks_start_bg_argv(u64 entry, u64 rsp, u64 argc, u64 argv);
 void tasks_resume(void);                /* noreturn: switch back to the bg task */
 int  task_bg_active(void);              /* 1 while a background task runs */
 void task_timer_tick(u64 *frame);       /* IRQ0 preemption hook */
@@ -110,6 +120,11 @@ i64  task_kill(i64 pid);                /* async terminate (XHG_SIGKILL) */
 u64  task_brk(u64 req);                 /* user heap break in grow window */
 u64  pipe_write(const u8 *buf, u64 len);
 u64  pipe_read(u8 *buf, u64 len);
+i64  pipe_new(void);                    /* V0.11: allocate pipe 1..3 */
+i64  pipe_put(i64 id, const u8 *buf, u64 len);   /* -1 on a bad id */
+i64  pipe_get(i64 id, u8 *buf, u64 len);         /* non-blocking; 0 = empty */
+i64  pipe_del(i64 id);                  /* free pipe 1..3, wake readers */
+i64  pipe_read_from(i64 id, u8 *buf, u64 len);   /* gate fast path */
 int  task_current_id(void);
 int  task_scheduler_active(void);
 
@@ -118,14 +133,19 @@ i64  task_sigaction(i64 sig, u64 handler);  /* register (self, handler!=0) */
 i64  task_signal(i64 pid, i64 sig);         /* raise; no handler = death */
 void task_sigret(void);                     /* noreturn: leave the handler */
 
-/* V0.10: blocking pipe read (PIPE_RB). Parks the caller with an
- * ERESTART frame when the pipe is empty; returns -1 if it cannot
+/* V0.11: alarm (delay 0 cancels) and priority (0..3, 3 highest) */
+i64  task_alarm(i64 delay_ticks, i64 sig);
+i64  task_nice(i64 prio);
+
+/* V0.10: blocking pipe read (PIPE_RB/PIPE_GB). Parks the caller with
+ * an ERESTART frame when the pipe is empty; returns -1 if it cannot
  * block (nothing else to run). Noreturn on a successful park. */
-i64  task_block_current(u64 *syscall_frame);
+i64  task_block_current(u64 *syscall_frame, int pipe_id);
 
 /* ramfs.c — in-kernel ram filesystem (BSS-backed, lost on reboot) */
 i64  ramfs_save(const char *name, const u8 *buf, u64 len);
 i64  ramfs_load(const char *name, u8 *buf, u64 max);
+i64  ramfs_del(const char *name);       /* V0.11: 0 on success, -1 */
 void ramfs_ls(void);
 
 /* elf.c — ELF64 executable loader for embedded ring-3 programs */
@@ -159,6 +179,14 @@ extern const u8 user_pipeb_start[];     /* blocking-pipe-read demo */
 extern const u8 user_pipeb_end[];
 extern const u8 user_fs_start[];        /* ramfs demo */
 extern const u8 user_fs_end[];
+extern const u8 user_ping_start[];      /* V0.11: two-pipe ping/pong demo */
+extern const u8 user_ping_end[];
+extern const u8 user_alarm_start[];     /* V0.11: alarm demo */
+extern const u8 user_alarm_end[];
+extern const u8 user_prio_start[];      /* V0.11: priority demo */
+extern const u8 user_prio_end[];
+extern const u8 user_args_start[];      /* V0.11: argc/argv demo */
+extern const u8 user_args_end[];
 
 /* main.c */
 extern volatile u64 xhg_ticks;

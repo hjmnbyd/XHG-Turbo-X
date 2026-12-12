@@ -1,9 +1,37 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.10 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.11 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.11 亮点
+
+- 多管道：管道表扩成 4 条独立环形缓冲（`struct pipe`，各 256 字节），
+  pipe 0 是旧的全局管道（恒有效），1..3 由 `XHG_SYS_PIPE_NEW=19` 分配、
+  `PIPE_DEL=23` 释放（唤醒该管道上的阻塞者，重试得 -1）。`PIPE_PUT=20` /
+  `PIPE_GET=21` 非阻塞读写，`PIPE_GB=22` 阻塞读（在 int 门处理，空且有效
+  则按管道号 park，写只唤醒对应管道的读者）。task 结构的 blocked 改为
+  `blocked_pipe`（-1 = 未阻塞）。`tasks ping` 演示：父子两条管道 3 轮
+  ping/pong 双向阻塞读，子退 7、父收尸后退 42。
+- ramfs 扩容：16 文件 × 1024 字节（原 8×512），新增 `XHG_SYS_FDEL=24`
+  按名删除。`run fs` 演示删除后列表只剩 1 文件、FLOAD 得 -1。
+- 程序参数：启动 ABI 改为 RDI=argc、RSI=argv。shell 在用户栈顶
+  0x02400000 建 `[argc][argv0..N][NULL][strings]` 参数块（16 对齐），
+  `user_go_argv` / `tasks_go_argv` / `tasks_go_bg_argv` 传参发射；
+  `run`/`tasks`/`runbg` 全部改走 argv 版（argv[0]=程序名，命令行其余
+  单词为额外参数）。`run args hello world 42` 演示：argc=4 逐个打印。
+- ALARM 定时信号：`XHG_SYS_ALARM=25`（delay_ticks, sig）武装一次性闹钟，
+  delay 0 取消；到点后在目标的 ring-3 tick 按信号投递（有 handler 变
+  pending，无 handler 直接终止）。`tasks alarm` 演示：50 tick 后
+  handler 在忙等中触发打印，退 42。
+- 任务优先级：`XHG_SYS_NICE=26` 设 prio 0..3（3 最高），fork 继承父
+  优先级。pick_next 改为取最高优先级可运行任务（同优先级按槽位序轮
+  转），时钟 tick 只在候选者优先级 ≥ 当前任务时抢占；tasks_resume 也
+  选最高优先级存活任务。`tasks prio` 演示：prio 3 的 B 独占跑完（退
+  90）才轮到 prio 1 的 A（退 60），父按 pid 定向收尸验证顺序，退 42。
+- 新系统调用汇总：19 PIPE_NEW、20 PIPE_PUT、21 PIPE_GET、22 PIPE_GB、
+  23 PIPE_DEL、24 FDEL、25 ALARM、26 NICE（NR_MAX=26）。
 
 ## V0.10 亮点
 

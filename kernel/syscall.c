@@ -1,7 +1,7 @@
-/* XHG Turbo X V0.10 — native XHG64 system calls (lingguang rewrite).
+/* XHG Turbo X V0.11 — native XHG64 system calls (lingguang rewrite).
  * Deliberately not Linux numbers: this tree has no compatibility layer.
- * V0.10: SIGNAL/SIGRET (user-space handlers), PIPE_RB (blocking read
- * with ERESTART restart), FSAVE/FLOAD/FLS (ramfs).
+ * V0.11: PIPE_NEW/PUT/GET/GB/DEL (multi-pipe), FDEL (ramfs delete),
+ * ALARM (one-shot timer signal), NICE (task priority).
  * EXIT from ring 3 unwinds back onto the kernel stack via the exit
  * trampoline; EXIT from kernel side stays a halt.
  */
@@ -46,6 +46,22 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
     case XHG_SYS_FLS:
         ramfs_ls();
         return XHG_OK;
+    case XHG_SYS_PIPE_NEW:
+        return (u64)pipe_new();
+    case XHG_SYS_PIPE_PUT:
+        return (u64)pipe_put((i64)a1, (const u8 *)a2, a3);
+    case XHG_SYS_PIPE_GET:
+        return (u64)pipe_get((i64)a1, (u8 *)a2, a3);
+    case XHG_SYS_PIPE_GB:
+        return (u64)XHG_ENOSYS;          /* handled in the int gate */
+    case XHG_SYS_PIPE_DEL:
+        return (u64)pipe_del((i64)a1);
+    case XHG_SYS_FDEL:
+        return (u64)ramfs_del((const char *)a1);
+    case XHG_SYS_ALARM:
+        return (u64)task_alarm((i64)a1, (i64)a2);
+    case XHG_SYS_NICE:
+        return (u64)task_nice((i64)a1);
     default:
         return (u64)XHG_ENOSYS;
     }
@@ -90,7 +106,20 @@ void syscall_int_handler(u64 *frame)
             frame[14] = n;
             return;
         }
-        frame[14] = (u64)task_block_current(frame);
+        frame[14] = (u64)task_block_current(frame, 0);
+        return;
+    }
+    if (nr == XHG_SYS_PIPE_GB) {
+        /* V0.11: blocking read from a named pipe. Same shape as
+         * PIPE_RB, but parked per-pipe: only a write to this pipe
+         * (or its deletion) wakes the caller. An invalid id returns
+         * -1 instead of parking forever. */
+        i64 n = pipe_read_from((i64)a1, (u8 *)a2, a3);
+        if (n != 0) {                    /* data or error */
+            frame[14] = (u64)n;
+            return;
+        }
+        frame[14] = (u64)task_block_current(frame, (int)a1);
         return;
     }
     frame[14] = syscall_dispatch(nr, a1, a2, a3);

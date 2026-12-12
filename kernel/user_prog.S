@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.10 — embedded ring-3 programs (lingguang rewrite).
+/* XHG Turbo X V0.11 — embedded ring-3 programs (lingguang rewrite).
  * build.sh compiles the user demos into ELF64 executables and
  * this file glues the whole images into the kernel. The shell runs
  * them through the ELF loader (kernel/elf.c): segments land at their
@@ -9,11 +9,15 @@
  *   run grow     -> grow     (user_grow_start)
  *   run brk      -> brkdemo  (user_brk_start)
  *   run fs       -> fsdemo   (user_fs_start)
+ *   run args     -> argsdemo (user_args_start, prints argc/argv)
  *   tasks fork   -> forkdemo (user_fork_start, forks a child itself)
  *   tasks wait   -> waitdemo (user_wait_start)
  *   tasks kill   -> killdemo (user_kill_start)
  *   tasks sig    -> sigdemo  (user_sig_start)
  *   tasks pipeb  -> pipeb    (user_pipeb_start)
+ *   tasks ping   -> pingpong (user_ping_start, two-pipe ping/pong)
+ *   tasks alarm  -> alarmdemo(user_alarm_start, ALARM fires a handler)
+ *   tasks prio   -> priodemo (user_prio_start, NICE ordering)
  *   runbg        -> bgdemo   (user_bg_start)
  */
 .section .rodata
@@ -82,3 +86,27 @@ user_fs_start:
     .incbin "build/user/fsdemo.elf"
 .globl user_fs_end
 user_fs_end:
+
+.globl user_ping_start
+user_ping_start:
+    .incbin "build/user/pingpong.elf"
+.globl user_ping_end
+user_ping_end:
+
+.globl user_alarm_start
+user_alarm_start:
+    .incbin "build/user/alarmdemo.elf"
+.globl user_alarm_end
+user_alarm_end:
+
+.globl user_prio_start
+user_prio_start:
+    .incbin "build/user/priodemo.elf"
+.globl user_prio_end
+user_prio_end:
+
+.globl user_args_start
+user_args_start:
+    .incbin "build/user/argsdemo.elf"
+.globl user_args_end
+user_args_end:

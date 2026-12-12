@@ -42,6 +42,24 @@ user_go:
     pushq %rdi
     iretq
 
+/* void user_go_argv(u64 entry, u64 rsp, u64 argc, u64 argv)
+ * V0.11: same as user_go, but the launched program starts with the
+ * argument ABI — RDI=argc, RSI=argv. The iretq frame is built first,
+ * then the argument registers are loaded (they are call-preserved
+ * across the pushes since nothing else touches them). */
+.globl user_go_argv
+user_go_argv:
+    movq %rsp, kernel_rsp
+    movq %rsi, %rsp
+    pushq $0x1B
+    pushq %rsi
+    pushq $0x202
+    pushq $0x23
+    pushq %rdi
+    movq %rdx, %rdi                 /* RDI = argc */
+    movq %rcx, %rsi                 /* RSI = argv */
+    iretq
+
 /* void user_exit_trampoline(void) — noreturn
  * Called from the EXIT syscall path (running on the RSP0 stack).
  * Abandon that stack, restore the kernel RSP saved by user_go, re-enable
@@ -61,27 +79,28 @@ save_kernel_rsp:
     movq %rsp, kernel_rsp
     ret
 
-/* void tasks_go(u64 entry) — launch the two-task scheduler.
+/* void tasks_go_argv(u64 entry, u64 rsp, u64 argc, u64 argv) — V0.11.
  * Called from cmd_tasks. Parks the shell RSP, then drops the parked
  * pointer one slot lower so the exit trampoline returns STRAIGHT back
- * to cmd_tasks — never back into tasks_start, which would resurrect
- * task A on its (by then clobbered) synthetic frame. */
-.globl tasks_go
-tasks_go:
-    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go] */
+ * to cmd_tasks — never back into tasks_start_argv, which would
+ * resurrect task A on its (by then clobbered) synthetic frame. The
+ * argument registers pass through to tasks_start_argv untouched. */
+.globl tasks_go_argv
+tasks_go_argv:
+    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go_argv] */
     addq $8, kernel_rsp         /* -> [ret into cmd_tasks] */
-    call tasks_start            /* builds frames, iretq into task A */
+    call tasks_start_argv       /* builds frames, iretq into task A */
     ret                          /* only on heap exhaustion */
 
-/* void tasks_go_bg(u64 entry) — launch a background task.
- * Same parking trick as tasks_go, but the timer tick trampolines the
- * CPU back into cmd_runbg's poll loop every quantum, so the shell
+/* void tasks_go_bg_argv(u64 entry, u64 rsp, u64 argc, u64 argv) — V0.11.
+ * Same parking trick as tasks_go_argv, but the timer tick trampolines
+ * the CPU back into cmd_runbg's poll loop every quantum, so the shell
  * keeps reading commands while the task runs. */
-.globl tasks_go_bg
-tasks_go_bg:
-    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go_bg] */
+.globl tasks_go_bg_argv
+tasks_go_bg_argv:
+    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go_bg_argv] */
     addq $8, kernel_rsp         /* -> [ret into cmd_runbg] */
-    call tasks_start_bg         /* builds frames, iretq into task 0 */
+    call tasks_start_bg_argv    /* builds frames, iretq into task 0 */
     ret                          /* only on heap exhaustion */
 
 /* void shell_resume_asm(void) — noreturn
