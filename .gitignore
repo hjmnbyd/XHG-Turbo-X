@@ -3,3 +3,4 @@ build/
 *.img
 *.bin
 !boot/*.asm
+.nfs*

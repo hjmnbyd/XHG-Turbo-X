@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.5 — kernel main entry (lingguang rewrite). */
+/* XHG Turbo X V0.6 — kernel main entry (lingguang rewrite). */
 #include "xhg.h"
 
 volatile u64 xhg_ticks = 0;
@@ -10,7 +10,7 @@ static void print_boot_info(void)
     console_puts(" (lingguang rewrite)\n");
     console_puts("Native 64-bit long-mode kernel, self-lit console: serial + VBE framebuffer\n");
     console_puts("ABI: XHG64 native system calls; Linux compatibility layer disabled\n");
-    console_puts("Now with real interrupts: PIT clock + PS/2 keyboard + interactive shell\n");
+    console_puts("Now with: kernel heap + argc/argv shell + ring 3 (int 0x80)\n");
 }
 
 void kmain(void)
@@ -18,6 +18,11 @@ void kmain(void)
     console_init();
     print_boot_info();
     ledger_clear();
+
+    /* user_init() switches to the V0.6 GDT (0x08 = 64-bit kernel code)
+     * and arms the TSS. It MUST run before intr_init(): the IDT gates
+     * use selector 0x08, which is only kernel code in the new GDT. */
+    user_init();
     intr_init();
     asm volatile("sti");
 

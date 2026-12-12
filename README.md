@@ -1,9 +1,24 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.5 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.6 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.6 亮点
+
+- 内核堆：`kmalloc/kfree`（首次适配 + 空闲合并），堆区 `[align16(__bss_end),
+  0x4500000)`，`meminfo` 命令实时查看用量；shell 行缓冲是真用户。
+- shell 分词：空格切 `argc/argv`，`echo` 按参数拼接；新增 `meminfo`、`run`。
+- Ring 3 全套：内核自建 GDT（0x08 内核码 / 0x10 内核数据 / 0x18 用户数据 /
+  0x20 用户码 / 0x28 TSS）+ TSS（RSP0=0x3F00000）+ IDT 0x80 号 DPL3 门 +
+  专用 syscall 桩（无向量压栈帧）+ EXIT 栈切换回 shell。
+- 首个用户程序：`user/hello.c` 链接在 0x02000000，`int 0x80` 打印后以
+  退出码 42 返回；`run` 命令把内嵌程序拷到用户地址后 `iretq` 进 ring 3。
+- 页表权限补课：U/S 位在 x86 各级页表间按位与——stage2 的 PML4[0]/PDPT[0]
+  都是 0x3（supervisor），只在 PDE 开 U/S 没用，三级一起补才放行。
+- 地址规划避开 KASLR：用户程序 0x02000000、用户栈 0x02400000、RSP0
+  0x3F00000 全在 KASLR 下限（0x4000000）之下，不会被内核随机拷贝踩中。
 
 ## V0.5 亮点
 

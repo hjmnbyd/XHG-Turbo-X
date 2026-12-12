@@ -21,24 +21,30 @@ struct idt_entry {
 
 static struct idt_entry idt[256];
 
-static void idt_set(int vec, void *stub)
+static void idt_set(int vec, void *stub, u16 selector, u8 access)
 {
     u64 a = (u64)stub;
     idt[vec].offset_low  = (u16)a;
-    idt[vec].selector    = 0x18;   /* 64-bit kernel code segment */
+    idt[vec].selector    = selector;
     idt[vec].ist         = 0;
-    idt[vec].access      = 0x8E;   /* present | ring0 | interrupt gate */
+    idt[vec].access      = access;
     idt[vec].offset_mid  = (u16)(a >> 16);
     idt[vec].offset_high = (u32)(a >> 32);
     idt[vec].reserved    = 0;
 }
 
 extern const void *intr_stub_table[256];
+extern const void syscall_stub;
 
 void intr_init(void)
 {
+    /* Selector 0x08 = 64-bit kernel code in the V0.6 GDT (user.c).
+     * The old 0x18 is user data there — never point gates at it. */
     for (int i = 0; i < 256; i++)
-        idt_set(i, (void *)intr_stub_table[i]);
+        idt_set(i, (void *)intr_stub_table[i], 0x08, 0x8E);
+
+    /* 0x80: the syscall gate — DPL3 so ring 3 can int $0x80. */
+    idt_set(0x80, (void *)&syscall_stub, 0x08, 0xEE);
 
     struct { u16 limit; u64 base; } __attribute__((packed)) idtr = {
         sizeof(idt) - 1, (u64)idt

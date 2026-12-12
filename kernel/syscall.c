@@ -1,18 +1,14 @@
-/* XHG Turbo X V0.4 — native XHG64 system calls (lingguang rewrite).
+/* XHG Turbo X V0.6 — native XHG64 system calls (lingguang rewrite).
  * Deliberately not Linux numbers: this tree has no compatibility layer.
+ * V0.6: the same dispatch now serves ring 3 through the int 0x80 gate
+ * (DPL3). EXIT from ring 3 unwinds back onto the kernel stack via the
+ * exit trampoline; EXIT from kernel side stays a halt.
  */
 #include "xhg.h"
 
-u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
+static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
 {
-    (void)a3; (void)a4; (void)a5; (void)a6;
-
     switch (nr) {
-    case XHG_SYS_EXIT:
-        xhg_exit_code = (i32)a1;
-        for (;;)
-            asm volatile("hlt");
-        return XHG_OK;
     case XHG_SYS_WRITE:
         return console_write((const char *)a1, a2);
     case XHG_SYS_VERSION:
@@ -25,4 +21,34 @@ u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
     default:
         return (u64)XHG_ENOSYS;
     }
+}
+
+/* ring-3 entry, frame from the syscall stub (no vector push):
+ *   [0..14] = r15..rax  (RAX=[14], RDI=[9], RSI=[10], RDX=[11])
+ *   [15] = RIP, [16] = CS, [17] = RFLAGS, [18] = RSP, [19] = SS
+ * Runs on the RSP0 stack with IF=0 (interrupt gate). */
+void syscall_int_handler(u64 *frame)
+{
+    u64 nr = frame[14];
+    u64 a1 = frame[9];
+    u64 a2 = frame[10];
+
+    if (nr == XHG_SYS_EXIT) {
+        xhg_exit_code = (i32)a1;
+        user_exit_trampoline();      /* restores kernel RSP, never returns */
+    }
+    frame[14] = syscall_dispatch(nr, a1, a2);
+}
+
+/* kernel-side call (debug/completeness; the shell never uses it) */
+u64 xhg_syscall(u64 nr, u64 a1, u64 a2, u64 a3, u64 a4, u64 a5, u64 a6)
+{
+    (void)a3; (void)a4; (void)a5; (void)a6;
+
+    if (nr == XHG_SYS_EXIT) {
+        xhg_exit_code = (i32)a1;
+        for (;;)
+            asm volatile("hlt");
+    }
+    return syscall_dispatch(nr, a1, a2);
 }

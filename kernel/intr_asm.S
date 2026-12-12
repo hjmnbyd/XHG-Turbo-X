@@ -85,6 +85,20 @@ irq_stub_\n:
     IRQ_STUB \n
 .endr
 
+/* ---- syscall stub for the int 0x80 gate (V0.6) ----
+ * No vector and no error code are pushed: the CPU frame is
+ * RIP,CS,RFLAGS,RSP,SS and SAVE_GPRS sits below it. Frame seen by the
+ * handler: [0..14]=r15..rax (RAX=[14], RDI=[9], RSI=[10]),
+ * [15]=RIP, [16]=CS, [17]=RFLAGS, [18]=RSP, [19]=SS.
+ * Runs on the RSP0 stack when entered from ring 3. */
+.globl syscall_stub
+syscall_stub:
+    SAVE_GPRS
+    movq %rsp, %rdi
+    call syscall_int_handler
+    RESTORE_GPRS
+    iretq
+
 /* ---- table of 256 stub pointers ---- */
 .data
 .globl intr_stub_table

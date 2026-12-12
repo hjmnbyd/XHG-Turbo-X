@@ -1,10 +1,13 @@
-/* XHG Turbo X V0.5 — interactive shell (lingguang rewrite).
- * Reads a line from the PS/2 keyboard (echo + backspace), then
- * dispatches a small built-in command set. Runs forever.
+/* XHG Turbo X V0.6 — interactive shell (lingguang rewrite).
+ * Reads a line from the PS/2 keyboard (echo + backspace), tokenizes it
+ * into argc/argv, and dispatches the built-in command set. Runs forever.
+ * V0.6 adds: space tokenization, meminfo (kernel heap), and run —
+ * which loads the embedded ring-3 program and iretq's into it.
  */
 #include "xhg.h"
 
 #define LINE_MAX 128
+#define ARGV_MAX 8
 
 static int xhg_streq(const char *a, const char *b);
 
@@ -32,6 +35,8 @@ static void cmd_help(void)
     console_puts("  echo    - echo <text...>\n");
     console_puts("  ticks   - timer ticks since boot\n");
     console_puts("  uptime  - seconds since boot (PIT ~100Hz)\n");
+    console_puts("  meminfo - kernel heap usage\n");
+    console_puts("  run     - run the ring-3 demo program\n");
     console_puts("  clear   - clear the screen\n");
 }
 
@@ -41,10 +46,61 @@ static void cmd_uptime(void)
     console_puts(" s\n");
 }
 
+/* ---- ring-3 demo (program embedded via user_prog.S) ---- */
+extern const u8 user_prog_start[];
+extern const u8 user_prog_end[];
+
+static void cmd_run(void)
+{
+    u64 size = (u64)(user_prog_end - user_prog_start);
+
+    console_puts("run: loading ");
+    put_u64(size);
+    console_puts(" bytes at 0x02000000, dropping to ring 3...\n");
+
+    u8 *dst = (u8 *)0x02000000ull;
+    for (u64 i = 0; i < size; i++)
+        dst[i] = user_prog_start[i];
+
+    user_go(0x02000000ull, 0x02400000ull);
+
+    console_puts("run: back in kernel, user exit code = ");
+    put_u64((u64)xhg_exit_code);
+    console_puts("\n");
+}
+
+/* ---- line tokenizer: split on spaces into argv ---- */
+static char *argv[ARGV_MAX];
+static int   argc;
+
+static void tokenize(char *line)
+{
+    char *p = line;
+    argc = 0;
+    while (*p && argc < ARGV_MAX) {
+        while (*p == ' ')
+            p++;
+        if (*p == 0)
+            break;
+        argv[argc++] = p;
+        while (*p && *p != ' ')
+            p++;
+        if (*p)
+            *p++ = 0;
+    }
+}
+
 void shell_run(void)
 {
-    char line[LINE_MAX];
+    char *line;
     int len;
+
+    /* the line buffer is a genuine heap client: meminfo shows it live */
+    line = kmalloc(LINE_MAX);
+    if (line == 0) {
+        console_puts("shell: heap exhausted, cannot start\n");
+        return;
+    }
 
     console_puts("\nxhg shell ready. type 'help'.\n");
     for (;;) {
@@ -72,31 +128,35 @@ void shell_run(void)
         }
         line[len] = 0;
 
-        /* skip leading spaces */
-        char *p = line;
-        while (*p == ' ')
-            p++;
-        if (*p == 0)
+        tokenize(line);
+        if (argc == 0)
             continue;
 
-        if (xhg_streq(p, "help")) {
+        if (xhg_streq(argv[0], "help")) {
             cmd_help();
-        } else if (xhg_streq(p, "version")) {
+        } else if (xhg_streq(argv[0], "version")) {
             console_puts(XHG_VERSION_STRING " (lingguang rewrite)\n");
-        } else if (xhg_streq(p, "ticks")) {
+        } else if (xhg_streq(argv[0], "ticks")) {
             put_u64(xhg_ticks);
             console_puts("\n");
-        } else if (xhg_streq(p, "uptime")) {
+        } else if (xhg_streq(argv[0], "uptime")) {
             cmd_uptime();
-        } else if (xhg_streq(p, "clear")) {
+        } else if (xhg_streq(argv[0], "clear")) {
             console_clear();
-        } else if (p[0] == 'e' && p[1] == 'c' && p[2] == 'h' && p[3] == 'o'
-                   && (p[4] == ' ' || p[4] == 0)) {
-            console_puts(p + 4);
+        } else if (xhg_streq(argv[0], "meminfo")) {
+            kmeminfo();
+        } else if (xhg_streq(argv[0], "run")) {
+            cmd_run();
+        } else if (xhg_streq(argv[0], "echo")) {
+            for (int i = 1; i < argc; i++) {
+                if (i > 1)
+                    console_puts(" ");
+                console_puts(argv[i]);
+            }
             console_puts("\n");
         } else {
             console_puts("unknown command: ");
-            console_puts(p);
+            console_puts(argv[0]);
             console_puts(" (try 'help')\n");
         }
     }
