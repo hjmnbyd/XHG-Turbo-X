@@ -1,9 +1,31 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.6 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.7 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.7 亮点
+
+- 抢占式双任务调度：`kernel/task.c` 固定 2 任务表，每任务独立内核栈
+  （真实 `kmalloc(8192)`，故意不释放，`meminfo` 可见 2x8KB）+ 独立用户栈
+  （A=0x02400000 / B=0x02600000）。任务以合成 IRQ 帧出生（RDI=任务 id），
+  `task_switch_asm` 一次 `iretq` 直落 ring 3。
+- 抢占：IRQ0 时钟（100Hz）在 EOI 之后调 `task_timer_tick`，只抢 ring 3
+  现场（CS&3==3），15 tick（~150ms）时间片轮转；内核态永不被抢。
+- Ring 3 崩溃隔离：异常处理检查帧内 CS，来自 ring 3 的故障打印
+  「task killed, kernel survives」并回收任务（切下一个或回 shell），
+  退出码 -1；内核态故障维持 panic 停机。`run crash` 可现场演示。
+- 新 syscall：`XHG_SYS_PID=6`（当前任务 id，调度器外返回 0）。
+- shell 新命令：`tasks`（双任务演示，[A]/[B] 交错输出后双双退出）、
+  `run crash`。
+- 修掉两个真 bug：①用户栈向下增长，栈顶 0x02400000 的首次压栈落在
+  PD[17]（0x02200000-0x02400000），V0.6 漏开 U/S——hello 从不压栈所以
+  没暴露；②EXIT trampoline 返回到 `tasks_start` 中间会重放启动、iretq
+  读到被异常帧覆盖的合成帧（#GP）——新增 `tasks_go` 汇编包装，让
+  trampoline 直接回 `cmd_tasks`。
+- 用户程序内联汇编补 `"memory"` clobber：内核会经 syscall 读用户缓冲，
+  编译器不得把缓冲区写入沉到系统调用之后（实测 `[A] ` 前缀被优化成 NUL）。
 
 ## V0.6 亮点
 

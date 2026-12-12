@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.6 — kernel main entry (lingguang rewrite). */
+/* XHG Turbo X V0.7 — kernel main entry (lingguang rewrite). */
 #include "xhg.h"
 
 volatile u64 xhg_ticks = 0;
@@ -10,7 +10,7 @@ static void print_boot_info(void)
     console_puts(" (lingguang rewrite)\n");
     console_puts("Native 64-bit long-mode kernel, self-lit console: serial + VBE framebuffer\n");
     console_puts("ABI: XHG64 native system calls; Linux compatibility layer disabled\n");
-    console_puts("Now with: kernel heap + argc/argv shell + ring 3 (int 0x80)\n");
+    console_puts("Now with: ring-3 crash isolation + preemptive 2-task scheduler\n");
 }
 
 void kmain(void)

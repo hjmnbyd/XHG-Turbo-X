@@ -52,6 +52,52 @@ user_exit_trampoline:
     sti
     ret
 
+/* void save_kernel_rsp(void)
+ * Park the current kernel RSP (the shell stack) before tasks_start()
+ * iretq's into the first task. task_current_done() trampolines back
+ * here when every task is gone. */
+.globl save_kernel_rsp
+save_kernel_rsp:
+    movq %rsp, kernel_rsp
+    ret
+
+/* void tasks_go(u64 entry) — launch the two-task scheduler.
+ * Called from cmd_tasks. Parks the shell RSP, then drops the parked
+ * pointer one slot lower so the exit trampoline returns STRAIGHT back
+ * to cmd_tasks — never back into tasks_start, which would resurrect
+ * task A on its (by then clobbered) synthetic frame. */
+.globl tasks_go
+tasks_go:
+    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go] */
+    addq $8, kernel_rsp         /* -> [ret into cmd_tasks] */
+    call tasks_start            /* builds frames, iretq into task A */
+    ret                          /* only on heap exhaustion */
+
+/* void task_switch_asm(u64 ksp) — noreturn
+ * Context switch: load a task's saved/synthetic IRQ frame and iretq
+ * into it. Frame layout (see task.c): [0]=vector, [1..15]=r15..rax,
+ * [16..20]=RIP,CS,RFLAGS,RSP,SS. */
+.globl task_switch_asm
+task_switch_asm:
+    movq %rdi, %rsp
+    addq $8, %rsp              /* skip the vector slot */
+    popq %r15
+    popq %r14
+    popq %r13
+    popq %r12
+    popq %r11
+    popq %r10
+    popq %r9
+    popq %r8
+    popq %rbp
+    popq %rdi
+    popq %rsi
+    popq %rdx
+    popq %rcx
+    popq %rbx
+    popq %rax
+    iretq
+
 .data
 .align 8
 lgdt_desc:

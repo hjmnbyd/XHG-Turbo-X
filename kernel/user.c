@@ -17,9 +17,9 @@
 #define USER_STACK 0x02400000ull
 #define RSP0_TOP   0x3F00000ull
 
-/* non-static: user_asm.S lgdt's this directly */
+/* non-static: user_asm.S lgdt's this directly; task.c writes RSP0 (+4) */
 u64 xhg_gdt[7];                 /* 0x38 bytes: null,kcode,kdata,udata,ucode,tss(16B) */
-static u8 xhg_tss[104] __attribute__((aligned(16)));
+u8  xhg_tss[104] __attribute__((aligned(16)));
 
 /* stage2's 1GB identity map uses 2MiB PDEs = 0x83 (P|RW|PS) — supervisor
  * only. Ring 3 would #PF (err 0x5) on its very first fetch. U/S is ANDed
@@ -45,7 +45,9 @@ void gdt_tss_load(void);        /* in user_asm.S */
 void user_init(void)
 {
     pd_allow_user(USER_CODE >> 21);       /* PD[16]: 0x02000000-0x02200000 */
-    pd_allow_user(USER_STACK >> 21);      /* PD[18]: 0x02400000-0x02600000 */
+    pd_allow_user(0x02200000ull >> 21);   /* PD[17]: 0x02200000-0x02400000 (A stack body: first push lands below the top) */
+    pd_allow_user(USER_STACK >> 21);      /* PD[18]: 0x02400000-0x02600000 (A top / B stack body) */
+    pd_allow_user(0x02600000ull >> 21);   /* PD[19]: 0x02600000-0x02800000 (B top) */
 
     xhg_gdt[0] = 0;
     xhg_gdt[1] = 0x00AF9A000000FFFFull;   /* 0x08: 64-bit kernel code */

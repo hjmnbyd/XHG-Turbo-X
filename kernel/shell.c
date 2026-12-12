@@ -37,6 +37,8 @@ static void cmd_help(void)
     console_puts("  uptime  - seconds since boot (PIT ~100Hz)\n");
     console_puts("  meminfo - kernel heap usage\n");
     console_puts("  run     - run the ring-3 demo program\n");
+    console_puts("  run crash - run the crash-isolation demo\n");
+    console_puts("  tasks   - run the preemptive two-task demo\n");
     console_puts("  clear   - clear the screen\n");
 }
 
@@ -46,27 +48,59 @@ static void cmd_uptime(void)
     console_puts(" s\n");
 }
 
-/* ---- ring-3 demo (program embedded via user_prog.S) ---- */
+/* ---- ring-3 demos (programs embedded via user_prog.S) ---- */
 extern const u8 user_prog_start[];
 extern const u8 user_prog_end[];
+extern const u8 user_two_start[];
+extern const u8 user_two_end[];
+extern const u8 user_crash_start[];
+extern const u8 user_crash_end[];
 
-static void cmd_run(void)
+static void load_prog(const u8 *start, const u8 *end)
 {
-    u64 size = (u64)(user_prog_end - user_prog_start);
-
-    console_puts("run: loading ");
-    put_u64(size);
-    console_puts(" bytes at 0x02000000, dropping to ring 3...\n");
-
+    u64 size = (u64)(end - start);
     u8 *dst = (u8 *)0x02000000ull;
     for (u64 i = 0; i < size; i++)
-        dst[i] = user_prog_start[i];
+        dst[i] = start[i];
+}
 
+static void put_i64(i64 v)
+{
+    if (v < 0) {
+        console_puts("-");
+        put_u64((u64)(-(v + 1)) + 1);
+        return;
+    }
+    put_u64((u64)v);
+}
+
+static void cmd_run(int crash)
+{
+    const u8 *start = crash ? user_crash_start : user_prog_start;
+    const u8 *end   = crash ? user_crash_end   : user_prog_end;
+
+    console_puts("run: loading ");
+    put_u64((u64)(end - start));
+    console_puts(" bytes at 0x02000000, dropping to ring 3...\n");
+
+    load_prog(start, end);
     user_go(0x02000000ull, 0x02400000ull);
 
     console_puts("run: back in kernel, user exit code = ");
-    put_u64((u64)xhg_exit_code);
+    put_i64(xhg_exit_code);
+    if (crash && xhg_exit_code < 0)
+        console_puts(" (crash isolated)");
     console_puts("\n");
+}
+
+static void cmd_tasks(void)
+{
+    console_puts("tasks: loading two-task demo, quantum 15 ticks...\n");
+    load_prog(user_two_start, user_two_end);
+    tasks_go(0x02000000ull);         /* parks the shell stack, iretq's
+                                      * into task A; the task layer
+                                      * trampolines back here */
+    console_puts("tasks: both tasks done, back in kernel\n");
 }
 
 /* ---- line tokenizer: split on spaces into argv ---- */
@@ -146,7 +180,9 @@ void shell_run(void)
         } else if (xhg_streq(argv[0], "meminfo")) {
             kmeminfo();
         } else if (xhg_streq(argv[0], "run")) {
-            cmd_run();
+            cmd_run(argc > 1 && xhg_streq(argv[1], "crash"));
+        } else if (xhg_streq(argv[0], "tasks")) {
+            cmd_tasks();
         } else if (xhg_streq(argv[0], "echo")) {
             for (int i = 1; i < argc; i++) {
                 if (i > 1)

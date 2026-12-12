@@ -6,7 +6,7 @@
 typedef unsigned long u64;
 
 static const char msg[] =
-    "hello from ring 3! XHG Turbo X V0.6 user program alive\n";
+    "hello from ring 3! XHG Turbo X V0.7 user program alive\n";
 
 void _start(void)
 {
@@ -14,7 +14,8 @@ void _start(void)
 
     asm volatile("int $0x80"
                  : "=a"(ret)
-                 : "a"(2UL), "D"((u64)msg), "S"(sizeof(msg) - 1));
+                 : "a"(2UL), "D"((u64)msg), "S"(sizeof(msg) - 1)
+                 : "memory");
     (void)ret;
 
     asm volatile("int $0x80" :: "a"(1UL), "D"(42UL));

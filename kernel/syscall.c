@@ -18,6 +18,8 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
         return XHG_OK;
     case XHG_SYS_TICKS:
         return xhg_ticks;
+    case XHG_SYS_PID:
+        return (u64)task_current_id();   /* 0 outside the scheduler */
     default:
         return (u64)XHG_ENOSYS;
     }
@@ -35,7 +37,10 @@ void syscall_int_handler(u64 *frame)
 
     if (nr == XHG_SYS_EXIT) {
         xhg_exit_code = (i32)a1;
-        user_exit_trampoline();      /* restores kernel RSP, never returns */
+        /* V0.7: the task layer owns the unwind — under the scheduler it
+         * parks the dead task and switches to the next one; outside it
+         * trampolines straight back to the shell. Never returns. */
+        task_current_done();
     }
     frame[14] = syscall_dispatch(nr, a1, a2);
 }

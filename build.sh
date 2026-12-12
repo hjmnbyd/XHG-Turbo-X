@@ -7,13 +7,19 @@ CC=${CC:-gcc}
 CFLAGS="-m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -fno-builtin -nostdlib -Os -Wall -mno-mmx -mno-sse -mno-sse2 -mno-sse3 -mno-red-zone -ffunction-sections -fdata-sections"
 UCFLAGS="-m64 -ffreestanding -fno-pic -fno-pie -fno-stack-protector -nostdlib -Os -Wall -mno-mmx -mno-sse -mno-red-zone"
 
-mkdir -p build
-rm -f build/*.o build/*.elf build/*.bin
+mkdir -p build build/user
+rm -f build/*.o build/*.elf build/*.bin build/user/*.o build/user/*.elf build/user/*.bin
 
-echo "[0/4] Building ring-3 user program..."
-"$CC" $UCFLAGS -c user/hello.c -o build/hello.o
-ld -T user/link.ld -o build/hello.elf build/hello.o
-objcopy -O binary build/hello.elf build/user_prog.bin
+echo "[0/4] Building ring-3 user programs..."
+"$CC" $UCFLAGS -c user/hello.c -o build/user/hello.o
+ld -T user/link.ld -o build/user/hello.elf build/user/hello.o
+objcopy -O binary build/user/hello.elf build/user_prog.bin
+"$CC" $UCFLAGS -c user/two.c -o build/user/two.o
+ld -T user/link.ld -o build/user/two.elf build/user/two.o
+objcopy -O binary build/user/two.elf build/user_two.bin
+"$CC" $UCFLAGS -c user/crash.c -o build/user/crash.o
+ld -T user/link.ld -o build/user/crash.elf build/user/crash.o
+objcopy -O binary build/user/crash.elf build/user_crash.bin
 
 echo "[1/4] Assembling 64-bit entry..."
 for f in kernel/*.S; do

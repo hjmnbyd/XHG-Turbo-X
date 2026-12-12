@@ -64,13 +64,29 @@ void intr_init(void)
     outb(0x40, 11932 >> 8);
 }
 
-/* ---- panic path ----
- * Frame layout (see intr_asm.S): the stub pushes the vector LAST, so
- * it sits at frame[0]; GPRs occupy frame[1..15] (r15..rax), then
- * frame[16]=err code, frame[17]=RIP.
- */
+/* ---- panic / crash path ----
+ * Exception frame layout (see intr_asm.S): the stub pushes the vector
+ * LAST, so it sits at frame[0]; GPRs occupy frame[1..15] (r15..rax),
+ * then frame[16]=err code, frame[17]=RIP, frame[18]=CS.
+ *
+ * V0.7 crash isolation: a faulting RING-3 frame no longer panics the
+ * machine. The kernel reports the fault, marks the exit code and lets
+ * the task layer unwind the dead task (switch to the next one, or
+ * trampoline back to the shell). Kernel faults still halt. */
 void intr_exc_handler(u64 *frame)
 {
+    if ((frame[18] & 3) == 3) {
+        console_puts("\n*** ring-3 crash: exception ");
+        console_puthex(frame[0]);
+        console_puts(" err ");
+        console_puthex(frame[16]);
+        console_puts(" at RIP ");
+        console_puthex(frame[17]);
+        console_puts(" - task killed, kernel survives\n");
+        xhg_exit_code = -1;
+        task_current_done();               /* noreturn */
+    }
+
     console_puts("\n*** PANIC: exception ");
     console_puthex(frame[0]);
     console_puts(" err ");
@@ -118,10 +134,12 @@ int keyboard_getchar(void)   /* blocking */
 void intr_irq_handler(u64 *frame)
 {
     u64 irq = frame[0];
-    (void)frame;
     if (irq == 0) {
         xhg_ticks++;
         outb(0x20, 0x20);
+        /* V0.7: preemption hook — after the EOI, the scheduler may
+         * switch away and never come back through this frame. */
+        task_timer_tick(frame);
         return;
     }
     if (irq == 1) {
