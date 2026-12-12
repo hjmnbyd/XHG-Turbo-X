@@ -14,12 +14,15 @@ echo "[0/4] Building ring-3 user programs..."
 "$CC" $UCFLAGS -c user/hello.c -o build/user/hello.o
 ld -T user/link.ld -o build/user/hello.elf build/user/hello.o
 objcopy -O binary build/user/hello.elf build/user_prog.bin
-"$CC" $UCFLAGS -c user/two.c -o build/user/two.o
-ld -T user/link.ld -o build/user/two.elf build/user/two.o
-objcopy -O binary build/user/two.elf build/user_two.bin
+"$CC" $UCFLAGS -c user/forkdemo.c -o build/user/forkdemo.o
+ld -T user/link.ld -o build/user/forkdemo.elf build/user/forkdemo.o
+objcopy -O binary build/user/forkdemo.elf build/user_forkdemo.bin
 "$CC" $UCFLAGS -c user/crash.c -o build/user/crash.o
 ld -T user/link.ld -o build/user/crash.elf build/user/crash.o
 objcopy -O binary build/user/crash.elf build/user_crash.bin
+"$CC" $UCFLAGS -c user/grow.c -o build/user/grow.o
+ld -T user/link.ld -o build/user/grow.elf build/user/grow.o
+objcopy -O binary build/user/grow.elf build/user_grow.bin
 
 echo "[1/4] Assembling 64-bit entry..."
 for f in kernel/*.S; do

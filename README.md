@@ -1,9 +1,27 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.7 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.8 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.8 亮点
+
+- fork 式动态任务：syscall `XHG_SYS_FORK=7` 克隆调用者的陷阱帧到空闲槽位
+  （子 RAX=0、父 RAX=子 id），并把父任务整个 2MiB 用户栈区域按 8 字节复制
+  过去（RSP 按区域差偏移）——同一 RIP、各自独立栈。任务表扩到 8 槽
+  （TASK_MAX=8），槽位 i 的用户栈顶 = 0x02400000 + i*0x200000；`tasks_start`
+  只建槽位 0，其余任务由程序自己 fork。
+- 任务栈生命周期：任务退出即 `kfree` 内核栈（`retire_current`，单核 IF=0
+  下安全），`meminfo` 可见用量回落，槽位经 `ksp_top==0` 标记复用。
+- 管道 IPC：syscall `XHG_SYS_PIPE_W=8` / `PIPE_R=9`，全局 256 字节环形
+  缓冲，非阻塞读写；原子性靠 syscall IF=0 + 抢占只发生在 ring 3。
+- 缺页按需分配：ring 3 #PF 且 CR2 落在增长窗口
+  `[USER_GROW_BASE=0x03400000, USER_GROW_END=0x04000000)` 时，内核直接
+  `pd_allow_user(cr2>>21)` 后返回重试指令；窗口外故障照旧杀任务。
+  `run grow` 现场演示：写 0x03800000 触发 #PF → 内核补映射 → 读回校验。
+- shell：`run grow` 新命令；`tasks` 换成 fork+pipe 演示（父 fork 后写管道
+  退出 42，子轮询读到后打印退出 7）。
 
 ## V0.7 亮点
 

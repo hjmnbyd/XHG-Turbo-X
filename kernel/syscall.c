@@ -20,6 +20,10 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
         return xhg_ticks;
     case XHG_SYS_PID:
         return (u64)task_current_id();   /* 0 outside the scheduler */
+    case XHG_SYS_PIPE_W:
+        return pipe_write((const u8 *)a1, a2);
+    case XHG_SYS_PIPE_R:
+        return pipe_read((u8 *)a1, a2);
     default:
         return (u64)XHG_ENOSYS;
     }
@@ -41,6 +45,12 @@ void syscall_int_handler(u64 *frame)
          * parks the dead task and switches to the next one; outside it
          * trampolines straight back to the shell. Never returns. */
         task_current_done();
+    }
+    if (nr == XHG_SYS_FORK) {
+        /* FORK needs the whole trapframe: the child is born as a copy
+         * of the caller's frame (child RAX = 0, parent RAX = child id). */
+        frame[14] = (u64)task_fork(frame);
+        return;
     }
     frame[14] = syscall_dispatch(nr, a1, a2);
 }

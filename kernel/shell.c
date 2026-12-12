@@ -1,8 +1,8 @@
-/* XHG Turbo X V0.6 — interactive shell (lingguang rewrite).
+/* XHG Turbo X V0.8 — interactive shell (lingguang rewrite).
  * Reads a line from the PS/2 keyboard (echo + backspace), tokenizes it
  * into argc/argv, and dispatches the built-in command set. Runs forever.
- * V0.6 adds: space tokenization, meminfo (kernel heap), and run —
- * which loads the embedded ring-3 program and iretq's into it.
+ * V0.8 adds: run grow (demand paging), and tasks now runs the
+ * fork + pipe demo on the 8-slot dynamic task table.
  */
 #include "xhg.h"
 
@@ -38,7 +38,8 @@ static void cmd_help(void)
     console_puts("  meminfo - kernel heap usage\n");
     console_puts("  run     - run the ring-3 demo program\n");
     console_puts("  run crash - run the crash-isolation demo\n");
-    console_puts("  tasks   - run the preemptive two-task demo\n");
+    console_puts("  run grow  - run the demand-paging demo\n");
+    console_puts("  tasks   - run the fork + pipe demo\n");
     console_puts("  clear   - clear the screen\n");
 }
 
@@ -51,8 +52,10 @@ static void cmd_uptime(void)
 /* ---- ring-3 demos (programs embedded via user_prog.S) ---- */
 extern const u8 user_prog_start[];
 extern const u8 user_prog_end[];
-extern const u8 user_two_start[];
-extern const u8 user_two_end[];
+extern const u8 user_fork_start[];
+extern const u8 user_fork_end[];
+extern const u8 user_grow_start[];
+extern const u8 user_grow_end[];
 extern const u8 user_crash_start[];
 extern const u8 user_crash_end[];
 
@@ -74,16 +77,21 @@ static void put_i64(i64 v)
     put_u64((u64)v);
 }
 
-static void cmd_run(int crash)
+static void cmd_run(int crash, int grow)
 {
-    const u8 *start = crash ? user_crash_start : user_prog_start;
-    const u8 *end   = crash ? user_crash_end   : user_prog_end;
+    const u8 *start = grow    ? user_grow_start
+                    : crash   ? user_crash_start
+                              : user_prog_start;
+    const u8 *end   = grow    ? user_grow_end
+                    : crash   ? user_crash_end
+                              : user_prog_end;
 
     console_puts("run: loading ");
     put_u64((u64)(end - start));
     console_puts(" bytes at 0x02000000, dropping to ring 3...\n");
 
     load_prog(start, end);
+    user_rsp0_reset();
     user_go(0x02000000ull, 0x02400000ull);
 
     console_puts("run: back in kernel, user exit code = ");
@@ -95,12 +103,13 @@ static void cmd_run(int crash)
 
 static void cmd_tasks(void)
 {
-    console_puts("tasks: loading two-task demo, quantum 15 ticks...\n");
-    load_prog(user_two_start, user_two_end);
+    console_puts("tasks: fork+pipe demo, quantum 15 ticks...\n");
+    load_prog(user_fork_start, user_fork_end);
+    user_rsp0_reset();
     tasks_go(0x02000000ull);         /* parks the shell stack, iretq's
-                                      * into task A; the task layer
+                                      * into task 0; the task layer
                                       * trampolines back here */
-    console_puts("tasks: both tasks done, back in kernel\n");
+    console_puts("tasks: all tasks done, back in kernel\n");
 }
 
 /* ---- line tokenizer: split on spaces into argv ---- */
@@ -180,7 +189,8 @@ void shell_run(void)
         } else if (xhg_streq(argv[0], "meminfo")) {
             kmeminfo();
         } else if (xhg_streq(argv[0], "run")) {
-            cmd_run(argc > 1 && xhg_streq(argv[1], "crash"));
+            cmd_run(argc > 1 && xhg_streq(argv[1], "crash"),
+                    argc > 1 && xhg_streq(argv[1], "grow"));
         } else if (xhg_streq(argv[0], "tasks")) {
             cmd_tasks();
         } else if (xhg_streq(argv[0], "echo")) {

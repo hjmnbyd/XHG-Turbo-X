@@ -57,9 +57,7 @@ exc_stub_\n:
     call intr_exc_handler
     addq $8, %rsp
     RESTORE_GPRS
-    .if !\has_err
-    addq $8, %rsp
-    .endif
+    addq $8, %rsp          /* discard error code (real or synthetic) */
     iretq
 .endm
 

@@ -20,6 +20,7 @@ static u64 syscall2(u64 nr, u64 a1, u64 a2)
 
 static const char msg[] = "crash: about to dereference NULL...\n";
 
+void _start(void) __attribute__((section(".text.start")));
 void _start(void)
 {
     syscall2(SYS_WRITE, (u64)msg, sizeof(msg) - 1);

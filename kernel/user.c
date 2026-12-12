@@ -29,7 +29,7 @@ u8  xhg_tss[104] __attribute__((aligned(16)));
  * PML4@0x1000, PDPT@0x2000, PD@0x3000, all identity-mapped. */
 #define PD_BASE 0x3000ull
 
-static void pd_allow_user(int idx)
+void pd_allow_user(int idx)
 {
     volatile u64 *pml4 = (volatile u64 *)0x1000ull;
     volatile u64 *pdpt = (volatile u64 *)0x2000ull;
@@ -66,6 +66,13 @@ void user_init(void)
     *(u32 *)(xhg_tss + 4) = (u32)RSP0_TOP;             /* TSS.RSP0 */
 
     gdt_tss_load();
+}
+
+/* Reset RSP0 to the static top before a single-run launch: a previous
+ * tasks session left it pointing at a (now freed) task kernel stack. */
+void user_rsp0_reset(void)
+{
+    *(u32 *)(xhg_tss + 4) = (u32)RSP0_TOP;
 }
 
 /* user_go(entry, stack) lives in user_asm.S: saves the kernel RSP,

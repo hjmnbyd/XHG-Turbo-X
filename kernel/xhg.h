@@ -1,8 +1,8 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * V0.7: lingguang rewrite. On top of V0.6's kernel heap and ring 3:
- * a new PID syscall, ring-3 crash isolation (a faulting user task is
- * killed instead of panicking the machine), and a preemptive two-task
- * scheduler (kernel-stack-per-task, 15-tick quantum, iretq switch).
+ * V0.8: lingguang rewrite. On top of V0.7's preemptive two-task
+ * scheduler: FORK (dynamic task creation with real stack cloning),
+ * a global pipe (non-blocking read/write IPC), and demand paging for
+ * the user grow window (ring-3 faults there map the 2MiB on the fly).
  */
 #pragma once
 
@@ -16,8 +16,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 7
-#define XHG_VERSION_STRING "XHG Turbo X V0.7"
+#define XHG_VERSION_MINOR 8
+#define XHG_VERSION_STRING "XHG Turbo X V0.8"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -36,7 +36,14 @@ typedef enum {
 #define XHG_SYS_YIELD   4
 #define XHG_SYS_TICKS   5
 #define XHG_SYS_PID     6
-#define XHG_SYS_NR_MAX  XHG_SYS_PID
+#define XHG_SYS_FORK    7
+#define XHG_SYS_PIPE_W  8
+#define XHG_SYS_PIPE_R  9
+#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_R
+
+/* user grow window: ring-3 faults here map the 2MiB on demand (intr.c) */
+#define USER_GROW_BASE  0x03400000ull
+#define USER_GROW_END   0x04000000ull
 
 /* console.c */
 void console_init(void);
@@ -69,14 +76,19 @@ void  kmeminfo(void);
 void user_init(void);
 void user_go(u64 entry, u64 stack);     /* iretq into ring 3 */
 void user_exit_trampoline(void);        /* noreturn: EXIT unwind */
+void user_rsp0_reset(void);             /* RSP0 back to the static top */
+void pd_allow_user(int pd_index);       /* flip one 2MiB PDE to user */
 extern u64 xhg_gdt[7];
 extern u8  xhg_tss[104];                /* RSP0 lives at +4 (u32) */
 
-/* task.c — preemptive two-task scheduler (V0.7) */
+/* task.c — dynamic task scheduler (V0.8) */
 void tasks_go(u64 entry);               /* asm wrapper: park shell, launch */
-void tasks_start(u64 entry);            /* build frames, iretq into task A */
+void tasks_start(u64 entry);            /* build slot 0, iretq into it */
 void task_timer_tick(u64 *frame);       /* IRQ0 preemption hook */
 void task_current_done(void);           /* noreturn: current task died */
+i64  task_fork(u64 *parent_frame);      /* clone caller into a free slot */
+u64  pipe_write(const u8 *buf, u64 len);
+u64  pipe_read(u8 *buf, u64 len);
 int  task_current_id(void);
 int  task_scheduler_active(void);
 
@@ -87,10 +99,12 @@ void task_switch_asm(u64 ksp);          /* noreturn */
 /* user_prog.S — embedded ring-3 programs */
 extern const u8 user_prog_start[];      /* hello */
 extern const u8 user_prog_end[];
-extern const u8 user_two_start[];       /* two-task demo */
-extern const u8 user_two_end[];
+extern const u8 user_fork_start[];      /* fork + pipe demo */
+extern const u8 user_fork_end[];
 extern const u8 user_crash_start[];     /* NULL-deref crash demo */
 extern const u8 user_crash_end[];
+extern const u8 user_grow_start[];      /* demand-paging demo */
+extern const u8 user_grow_end[];
 
 /* main.c */
 extern volatile u64 xhg_ticks;

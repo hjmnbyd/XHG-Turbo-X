@@ -64,7 +64,7 @@ void intr_init(void)
     outb(0x40, 11932 >> 8);
 }
 
-/* ---- panic / crash path ----
+/* ---- panic / crash / demand-paging path ----
  * Exception frame layout (see intr_asm.S): the stub pushes the vector
  * LAST, so it sits at frame[0]; GPRs occupy frame[1..15] (r15..rax),
  * then frame[16]=err code, frame[17]=RIP, frame[18]=CS.
@@ -72,10 +72,24 @@ void intr_init(void)
  * V0.7 crash isolation: a faulting RING-3 frame no longer panics the
  * machine. The kernel reports the fault, marks the exit code and lets
  * the task layer unwind the dead task (switch to the next one, or
- * trampoline back to the shell). Kernel faults still halt. */
+ * trampoline back to the shell). Kernel faults still halt.
+ *
+ * V0.8 demand paging: a ring-3 #PF whose CR2 falls inside the user
+ * grow window just flips the covering 2MiB PDE to user and returns —
+ * the stub resumes the faulting instruction. Faults elsewhere still
+ * kill the task. */
 void intr_exc_handler(u64 *frame)
 {
     if ((frame[18] & 3) == 3) {
+        if (frame[0] == 14) {                     /* #PF */
+            u64 cr2;
+            asm volatile("mov %%cr2, %0" : "=r"(cr2));
+            if (cr2 >= USER_GROW_BASE && cr2 < USER_GROW_END) {
+                pd_allow_user((int)(cr2 >> 21));  /* map on demand */
+                return;                           /* retry the instruction */
+            }
+        }
+
         console_puts("\n*** ring-3 crash: exception ");
         console_puthex(frame[0]);
         console_puts(" err ");
