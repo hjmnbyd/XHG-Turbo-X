@@ -73,6 +73,27 @@ tasks_go:
     call tasks_start            /* builds frames, iretq into task A */
     ret                          /* only on heap exhaustion */
 
+/* void tasks_go_bg(u64 entry) — launch a background task.
+ * Same parking trick as tasks_go, but the timer tick trampolines the
+ * CPU back into cmd_runbg's poll loop every quantum, so the shell
+ * keeps reading commands while the task runs. */
+.globl tasks_go_bg
+tasks_go_bg:
+    call save_kernel_rsp        /* kernel_rsp -> [ret into tasks_go_bg] */
+    addq $8, kernel_rsp         /* -> [ret into cmd_runbg] */
+    call tasks_start_bg         /* builds frames, iretq into task 0 */
+    ret                          /* only on heap exhaustion */
+
+/* void shell_resume_asm(void) — noreturn
+ * Called from the timer tick in background mode: abandon the IRQ frame
+ * on RSP0, restore the parked shell RSP and return into cmd_runbg's
+ * poll loop. Interrupts were enabled in the preempted ring-3 frame. */
+.globl shell_resume_asm
+shell_resume_asm:
+    movq kernel_rsp, %rsp
+    sti
+    ret
+
 /* void task_switch_asm(u64 ksp) — noreturn
  * Context switch: load a task's saved/synthetic IRQ frame and iretq
  * into it. Frame layout (see task.c): [0]=vector, [1..15]=r15..rax,

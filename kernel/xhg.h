@@ -1,8 +1,8 @@
 /* XHG Turbo X — native 64-bit kernel public definitions.
- * V0.8: lingguang rewrite. On top of V0.7's preemptive two-task
- * scheduler: FORK (dynamic task creation with real stack cloning),
- * a global pipe (non-blocking read/write IPC), and demand paging for
- * the user grow window (ring-3 faults there map the 2MiB on the fly).
+ * V0.9: lingguang rewrite. On top of V0.8's fork/pipe/demand-paging:
+ * WAIT (zombie reaping with exit codes), KILL (async task termination),
+ * BRK (user heap in the grow window), and background tasks — the shell
+ * stays live and polls commands while a ring-3 task runs.
  */
 #pragma once
 
@@ -16,8 +16,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 8
-#define XHG_VERSION_STRING "XHG Turbo X V0.8"
+#define XHG_VERSION_MINOR 9
+#define XHG_VERSION_STRING "XHG Turbo X V0.9"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -39,7 +39,10 @@ typedef enum {
 #define XHG_SYS_FORK    7
 #define XHG_SYS_PIPE_W  8
 #define XHG_SYS_PIPE_R  9
-#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_R
+#define XHG_SYS_WAIT    10
+#define XHG_SYS_KILL    11
+#define XHG_SYS_BRK     12
+#define XHG_SYS_NR_MAX  XHG_SYS_BRK
 
 /* user grow window: ring-3 faults here map the 2MiB on demand (intr.c) */
 #define USER_GROW_BASE  0x03400000ull
@@ -56,6 +59,7 @@ void console_puthex(u64 v);
 /* intr.c */
 void intr_init(void);
 int  keyboard_getchar(void);   /* blocking */
+int  keyboard_poll(void);      /* non-blocking: -1 when empty */
 
 /* shell.c */
 void shell_run(void);
@@ -81,12 +85,19 @@ void pd_allow_user(int pd_index);       /* flip one 2MiB PDE to user */
 extern u64 xhg_gdt[7];
 extern u8  xhg_tss[104];                /* RSP0 lives at +4 (u32) */
 
-/* task.c — dynamic task scheduler (V0.8) */
+/* task.c — dynamic task scheduler (V0.9) */
 void tasks_go(u64 entry);               /* asm wrapper: park shell, launch */
 void tasks_start(u64 entry);            /* build slot 0, iretq into it */
+void tasks_go_bg(u64 entry);            /* asm wrapper: park shell, bg launch */
+void tasks_start_bg(u64 entry);         /* bg mode: shell polls while task runs */
+void tasks_resume(void);                /* noreturn: switch back to the bg task */
+int  task_bg_active(void);              /* 1 while a background task runs */
 void task_timer_tick(u64 *frame);       /* IRQ0 preemption hook */
-void task_current_done(void);           /* noreturn: current task died */
+void task_current_done(i64 code);       /* noreturn: current task died */
 i64  task_fork(u64 *parent_frame);      /* clone caller into a free slot */
+i64  task_wait(i64 pid);                /* reap a zombie child, pack pid+code */
+i64  task_kill(i64 pid);                /* async terminate (XHG_SIGKILL) */
+u64  task_brk(u64 req);                 /* user heap break in grow window */
 u64  pipe_write(const u8 *buf, u64 len);
 u64  pipe_read(u8 *buf, u64 len);
 int  task_current_id(void);
@@ -105,6 +116,14 @@ extern const u8 user_crash_start[];     /* NULL-deref crash demo */
 extern const u8 user_crash_end[];
 extern const u8 user_grow_start[];      /* demand-paging demo */
 extern const u8 user_grow_end[];
+extern const u8 user_wait_start[];      /* fork + wait reaping demo */
+extern const u8 user_wait_end[];
+extern const u8 user_kill_start[];      /* fork + kill signal demo */
+extern const u8 user_kill_end[];
+extern const u8 user_brk_start[];       /* user-heap (brk) demo */
+extern const u8 user_brk_end[];
+extern const u8 user_bg_start[];        /* background-task demo */
+extern const u8 user_bg_end[];
 
 /* main.c */
 extern volatile u64 xhg_ticks;

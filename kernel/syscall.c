@@ -1,8 +1,8 @@
-/* XHG Turbo X V0.6 — native XHG64 system calls (lingguang rewrite).
+/* XHG Turbo X V0.9 — native XHG64 system calls (lingguang rewrite).
  * Deliberately not Linux numbers: this tree has no compatibility layer.
- * V0.6: the same dispatch now serves ring 3 through the int 0x80 gate
- * (DPL3). EXIT from ring 3 unwinds back onto the kernel stack via the
- * exit trampoline; EXIT from kernel side stays a halt.
+ * V0.9: WAIT (zombie reaping), KILL (async terminate), BRK (user heap).
+ * EXIT from ring 3 unwinds back onto the kernel stack via the exit
+ * trampoline; EXIT from kernel side stays a halt.
  */
 #include "xhg.h"
 
@@ -14,7 +14,8 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
     case XHG_SYS_VERSION:
         return ((u64)XHG_VERSION_MAJOR << 32) | XHG_VERSION_MINOR;
     case XHG_SYS_YIELD:
-        asm volatile("hlt");
+        /* hlt with IF=0 never wakes: open the window around it */
+        asm volatile("sti; hlt; cli");
         return XHG_OK;
     case XHG_SYS_TICKS:
         return xhg_ticks;
@@ -24,6 +25,12 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2)
         return pipe_write((const u8 *)a1, a2);
     case XHG_SYS_PIPE_R:
         return pipe_read((u8 *)a1, a2);
+    case XHG_SYS_WAIT:
+        return (u64)task_wait((i64)a1);
+    case XHG_SYS_KILL:
+        return (u64)task_kill((i64)a1);
+    case XHG_SYS_BRK:
+        return task_brk(a1);
     default:
         return (u64)XHG_ENOSYS;
     }
@@ -42,9 +49,10 @@ void syscall_int_handler(u64 *frame)
     if (nr == XHG_SYS_EXIT) {
         xhg_exit_code = (i32)a1;
         /* V0.7: the task layer owns the unwind — under the scheduler it
-         * parks the dead task and switches to the next one; outside it
-         * trampolines straight back to the shell. Never returns. */
-        task_current_done();
+         * zombifies the task (exit code kept for WAIT) and switches to
+         * the next one; outside it trampolines straight back to the
+         * shell. Never returns. */
+        task_current_done((i64)a1);
     }
     if (nr == XHG_SYS_FORK) {
         /* FORK needs the whole trapframe: the child is born as a copy

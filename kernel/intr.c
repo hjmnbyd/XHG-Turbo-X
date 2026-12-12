@@ -98,7 +98,7 @@ void intr_exc_handler(u64 *frame)
         console_puthex(frame[17]);
         console_puts(" - task killed, kernel survives\n");
         xhg_exit_code = -1;
-        task_current_done();               /* noreturn */
+        task_current_done(-1);             /* noreturn: zombie, code -1 */
     }
 
     console_puts("\n*** PANIC: exception ");
@@ -142,6 +142,11 @@ int keyboard_getchar(void)   /* blocking */
         if (c >= 0)
             return c;
     }
+}
+
+int keyboard_poll(void)      /* non-blocking: -1 when the buffer is empty */
+{
+    return kbd_poll();
 }
 
 /* ---- IRQ dispatch ---- */

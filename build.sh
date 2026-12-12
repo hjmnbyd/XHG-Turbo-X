@@ -23,6 +23,18 @@ objcopy -O binary build/user/crash.elf build/user_crash.bin
 "$CC" $UCFLAGS -c user/grow.c -o build/user/grow.o
 ld -T user/link.ld -o build/user/grow.elf build/user/grow.o
 objcopy -O binary build/user/grow.elf build/user_grow.bin
+"$CC" $UCFLAGS -c user/waitdemo.c -o build/user/waitdemo.o
+ld -T user/link.ld -o build/user/waitdemo.elf build/user/waitdemo.o
+objcopy -O binary build/user/waitdemo.elf build/user_waitdemo.bin
+"$CC" $UCFLAGS -c user/killdemo.c -o build/user/killdemo.o
+ld -T user/link.ld -o build/user/killdemo.elf build/user/killdemo.o
+objcopy -O binary build/user/killdemo.elf build/user_killdemo.bin
+"$CC" $UCFLAGS -c user/brkdemo.c -o build/user/brkdemo.o
+ld -T user/link.ld -o build/user/brkdemo.elf build/user/brkdemo.o
+objcopy -O binary build/user/brkdemo.elf build/user_brkdemo.bin
+"$CC" $UCFLAGS -c user/bgdemo.c -o build/user/bgdemo.o
+ld -T user/link.ld -o build/user/bgdemo.elf build/user/bgdemo.o
+objcopy -O binary build/user/bgdemo.elf build/user_bgdemo.bin
 
 echo "[1/4] Assembling 64-bit entry..."
 for f in kernel/*.S; do

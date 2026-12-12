@@ -1,9 +1,28 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.8 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.9 (lingguang rewrite)**。
 
 > 分支约定：豆包（外部 AI）产出的设计稿与内核骨架只进 `hjmnbyd/xhg-os` 仓库的
 > `doubao` 分支，不发正式版；本仓库 `main` 只放灵光重写的正式版本。
+
+## V0.9 亮点
+
+- WAIT 收尸：任务退出不再直接清槽，而是变僵尸（内核栈即刻归还堆、
+  退出码保留，槽位占住）。`XHG_SYS_WAIT=10` 由父任务收尸，返回值高
+  32 位是子 id、低 32 位是退出码；父退出时自动收养孤儿并收掉先走的
+  僵尸子任务。`tasks wait` 演示：子退出 123，父收尸打印。
+- KILL 信号：`XHG_SYS_KILL=11` 异步终止——目标在下一个 ring 3 时钟
+  tick 被处决（内核态永不打断），退出码 -2（signaled），父 WAIT 可见。
+  `tasks kill` 演示：杀掉死循环子任务并收尸。
+- BRK 用户堆：`XHG_SYS_BRK=12` 在增长窗口 [0x03400000, 0x04000000)
+  维护 break，新页经缺页按需分配落地。`run brk` 演示：查询、扩张、
+  写读校验。
+- shell 后台任务：`runbg` 把 bg 演示作为真 ring 3 任务发射，时钟 tick
+  每个时间片把 CPU 交回 shell 轮询循环（提示符变 `xhg(bg)>`），用户
+  可以边跑边敲 `jobs`/`meminfo`/`echo`；任务退出自动回前台。
+- 修两个真 bug：①`pick_next` 循环上界写成 `<=`，单任务时选中自己，
+  后台模式永远轮不到 shell；②`YIELD` 在 IF=0 下执行 `hlt` 永远睡死
+  （中断门关中断），改为 `sti; hlt; cli`。
 
 ## V0.8 亮点
 
