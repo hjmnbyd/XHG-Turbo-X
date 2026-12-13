@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 11
-#define XHG_VERSION_STRING "XHG Turbo X V0.11"
+#define XHG_VERSION_MINOR 12
+#define XHG_VERSION_STRING "XHG Turbo X V0.12"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -187,6 +187,8 @@ extern const u8 user_prio_start[];      /* V0.11: priority demo */
 extern const u8 user_prio_end[];
 extern const u8 user_args_start[];      /* V0.11: argc/argv demo */
 extern const u8 user_args_end[];
+extern const u8 user_hotp_start[];      /* V0.12: HOTP-TurboX demo */
+extern const u8 user_hotp_end[];
 
 /* main.c */
 extern volatile u64 xhg_ticks;

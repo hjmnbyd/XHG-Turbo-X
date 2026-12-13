@@ -49,7 +49,7 @@ static void cmd_help(void)
     console_puts("  uptime  - seconds since boot (PIT ~100Hz)\n");
     console_puts("  meminfo - kernel heap usage\n");
     console_puts("  run <name> - run a ring-3 demo (extra words = argv):\n");
-    console_puts("     hello | crash | grow | brk | fs | args\n");
+    console_puts("     hello | crash | grow | brk | fs | args | hotp\n");
     console_puts("  tasks [name] - scheduler demos:\n");
     console_puts("     fork (default) | wait | kill | sig | pipeb | ping | alarm | prio\n");
     console_puts("  runbg   - background task; shell stays live\n");
@@ -115,6 +115,7 @@ static const struct prog progs[] = {
     { "brk",   user_brk_start,   user_brk_end   },
     { "fs",    user_fs_start,    user_fs_end    },
     { "args",  user_args_start,  user_args_end  },
+    { "hotp",  user_hotp_start,  user_hotp_end  },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 

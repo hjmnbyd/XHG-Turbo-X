@@ -110,3 +110,9 @@ user_args_start:
     .incbin "build/user/argsdemo.elf"
 .globl user_args_end
 user_args_end:
+
+.globl user_hotp_start
+user_hotp_start:
+    .incbin "build/user/hotpdemo.elf"
+.globl user_hotp_end
+user_hotp_end:
