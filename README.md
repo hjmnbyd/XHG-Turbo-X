@@ -1,6 +1,32 @@
 # XHG Turbo X
 
-64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.11 (lingguang rewrite)**。
+64 位自研内核（原生 XHG64 ABI，不带 Linux 兼容层）。当前版本 **V0.14 (lingguang rewrite)**。
+
+## V0.14 亮点
+
+- 用户态图形库 `user/gfx.h`：单头文件即可用，封装 FBINFO 初始化与
+  `put_px` / `fill_rect` / `draw_rect` / `hline` / `vline`，Bresenham
+  直线、圆、实心圆一应俱全。
+- 完整 ASCII 字库：95 个可打印字符（0x20-0x7E），公共领域 5x7 点阵，
+  列式存储（LSB=顶行）；`draw_char` / `draw_text` 支持任意整数倍缩放，
+  `gfxdemo` 自带字库样张。
+
+## V0.13 亮点
+
+- `FBINFO=27` 系统调用：一次取回宽、高、pitch、帧缓冲物理地址四个
+  u64，用户程序不再硬编码屏幕参数。
+- 帧缓冲页表加用户位：PD 和 PDPT 两层都要置 U/S，ring 3 才能直写显存。
+- `user/gfxdemo.c` 直写帧缓冲演示：渐变背景、8 色条、Bresenham 线、
+  圆、虚线框、5x7 字、弹跳动画，`run gfx` 一键观看；screendump 像素级
+  比对通过。
+
+## V0.12 亮点
+
+- HOTP 用户态 demo（`user/hotpdemo.c`，自包含 freestanding）：
+  XHG-Hash-256 + HMAC-TurboX + RFC 4226 动态截断，
+  `code(n) = truncate(HMAC(K, u64be(n))) mod 10^6`，计数器取
+  `XHG_SYS_TICKS/100`，注册为 `run hotp`。
+- 实机三码与 `xhgturbox.py` 原版逐位一致。
 
 ## V0.11 亮点
 
