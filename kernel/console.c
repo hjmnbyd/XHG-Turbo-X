@@ -128,9 +128,12 @@ static void fb_map(u32 fb_phys)
 
     for (int i = 0; i < 512; i++)
         pd[i] = 0;
-    pdpt[i3] = (u64)0x7000 | 0x03;      /* present | write */
+    /* P|W|U — the U/S bit is required at EVERY walk level: with the
+     * PDPT entry supervisor-only, ring-3 stores still faulted even
+     * with the leaf PDE user-accessible (V0.13 lesson). */
+    pdpt[i3] = (u64)0x7000 | 0x07;      /* present | write | user */
     for (int n = 0; n < npages && i2 + n < 512; n++)
-        pd[i2 + n] = (base2m + ((u64)n << 21)) | 0x83;  /* P|W|2MiB */
+        pd[i2 + n] = (base2m + ((u64)n << 21)) | 0x87;  /* P|W|U|2MiB */
 
     u64 cr3;
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
@@ -230,4 +233,16 @@ void console_puthex(u64 v)
     }
     buf[i] = 0;
     console_puts(buf);
+}
+
+/* V0.13: expose the fb geometry + physical address to ring 3. The
+ * fb variable itself is a kernel virtual == physical identity value,
+ * so handing out the physical address is enough for userland to
+ * build its own pointer. */
+void console_fb_info(u64 out[4])
+{
+    out[0] = FB_W;
+    out[1] = FB_H;
+    out[2] = FB_W * 4;                  /* pitch in bytes (32bpp) */
+    out[3] = (u64)(unsigned long)fb;
 }

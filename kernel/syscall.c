@@ -62,6 +62,12 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return (u64)task_alarm((i64)a1, (i64)a2);
     case XHG_SYS_NICE:
         return (u64)task_nice((i64)a1);
+    case XHG_SYS_FBINFO:
+        /* a1 = user pointer to 4 u64s: w/h/pitch/phys-addr */
+        if (a1 == 0)
+            return (u64)XHG_EINVAL;
+        console_fb_info((u64 *)a1);
+        return XHG_OK;
     default:
         return (u64)XHG_ENOSYS;
     }

@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 12
-#define XHG_VERSION_STRING "XHG Turbo X V0.12"
+#define XHG_VERSION_MINOR 13
+#define XHG_VERSION_STRING "XHG Turbo X V0.13"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -58,7 +58,8 @@ typedef enum {
 #define XHG_SYS_FDEL    24
 #define XHG_SYS_ALARM   25
 #define XHG_SYS_NICE    26
-#define XHG_SYS_NR_MAX  XHG_SYS_NICE
+#define XHG_SYS_FBINFO  27
+#define XHG_SYS_NR_MAX  XHG_SYS_FBINFO
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -74,6 +75,10 @@ void console_puts(const char *s);
 u64  console_write(const char *s, u64 len);
 void console_clear(void);
 void console_puthex(u64 v);
+/* V0.13: framebuffer query for ring 3 — writes 4 u64s:
+ * [0]=width [1]=height [2]=pitch bytes [3]=linear fb physical address.
+ * The fb pages carry the user bit, so ring 3 draws there directly. */
+void console_fb_info(u64 out[4]);
 
 /* intr.c */
 void intr_init(void);

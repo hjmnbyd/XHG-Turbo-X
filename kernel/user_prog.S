@@ -116,3 +116,9 @@ user_hotp_start:
     .incbin "build/user/hotpdemo.elf"
 .globl user_hotp_end
 user_hotp_end:
+
+.globl user_gfx_start
+user_gfx_start:
+    .incbin "build/user/gfxdemo.elf"
+.globl user_gfx_end
+user_gfx_end:
