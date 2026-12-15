@@ -66,9 +66,27 @@ static void gfx_exit_bad(void)
     for (;;) asm volatile("hlt");
 }
 
+/* ---- V0.15: clip region (half-open rect). When CL_ON, put_px
+ * drops everything outside; window content draws through it. ---- */
+static int CL_ON, CL_X0, CL_Y0, CL_X1, CL_Y1;
+
+static void clip_off(void) { CL_ON = 0; }
+
+static void clip_set(int x0, int y0, int x1, int y1)
+{
+    CL_ON = 1;
+    CL_X0 = x0; CL_Y0 = y0; CL_X1 = x1; CL_Y1 = y1;
+    if (CL_X0 < 0) CL_X0 = 0;
+    if (CL_Y0 < 0) CL_Y0 = 0;
+    if (CL_X1 > (i64)GFX_W) CL_X1 = (i64)GFX_W;
+    if (CL_Y1 > (i64)GFX_H) CL_Y1 = (i64)GFX_H;
+}
+
 static void put_px(int x, int y, u32 c)
 {
     if (x < 0 || y < 0 || x >= (i64)GFX_W || y >= (i64)GFX_H)
+        return;
+    if (CL_ON && (x < CL_X0 || x >= CL_X1 || y < CL_Y0 || y >= CL_Y1))
         return;
     *(u32 *)((u8 *)gfx_fb + (u64)y * GFX_PITCH + (u64)x * 4) = c;
 }
@@ -263,5 +281,42 @@ static void draw_text(int x0, int y0, const char *s, u32 c, int scale)
 }
 
 static int text_w(int n, int scale) { return n * FONT_ADV * scale; }
+
+/* ---- V0.15: window primitive. A window is a bordered body with a
+ * title bar, close box and drop shadow; win_draw paints the chrome
+ * and leaves the clip set to the client area, so subsequent draws
+ * (text, shapes, animation) are clipped to the window. win_end
+ * releases the clip. ---- */
+#define WIN_TB 18   /* title bar height */
+
+typedef struct {
+    int x, y, w, h;      /* outer rect incl. 1px border */
+    const char *title;
+    u32 border, tbcol, bgcol, txtcol;
+} gfx_win_t;
+
+static void win_draw(const gfx_win_t *w)
+{
+    clip_off();
+    /* drop shadow, offset +5 */
+    fill_rect(w->x + 5, w->y + 5, w->w, w->h, 0x1A1A1A);
+    /* body + border */
+    fill_rect(w->x, w->y, w->w, w->h, w->bgcol);
+    draw_rect(w->x, w->y, w->w, w->h, w->border);
+    /* title bar */
+    fill_rect(w->x + 1, w->y + 1, w->w - 2, WIN_TB, w->tbcol);
+    hline(w->x, w->x + w->w - 1, w->y + WIN_TB, w->border);
+    /* close box with an X */
+    int cb = w->x + w->w - WIN_TB;
+    draw_rect(cb, w->y + 3, WIN_TB - 6, WIN_TB - 6, w->border);
+    draw_line(cb + 3, w->y + 6, cb + WIN_TB - 9, w->y + WIN_TB - 3, w->border);
+    draw_line(cb + WIN_TB - 9, w->y + 6, cb + 3, w->y + WIN_TB - 3, w->border);
+    /* title text, vertically centered in the bar */
+    draw_text(w->x + 8, w->y + (WIN_TB - FONT_H) / 2, w->title, w->txtcol, 1);
+    /* content clip = client area (inside border, below title bar) */
+    clip_set(w->x + 1, w->y + WIN_TB + 1, w->x + w->w - 1, w->y + w->h - 1);
+}
+
+static void win_end(void) { clip_off(); }
 
 #endif /* XHG_GFX_H */
