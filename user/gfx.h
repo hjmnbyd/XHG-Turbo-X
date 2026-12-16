@@ -18,6 +18,8 @@
 typedef unsigned long u64;
 typedef long i64;
 typedef unsigned int u32;
+typedef unsigned short u16;
+typedef short i16;
 typedef unsigned char u8;
 
 #define XHG_SYS_WRITE  2
@@ -26,6 +28,7 @@ typedef unsigned char u8;
 #define XHG_SYS_YIELD  4
 #define XHG_SYS_FBINFO 27
 #define XHG_SYS_GETKEY 28
+#define XHG_SYS_GETMOUSE 29
 
 static i64 gfx_sc3(u64 nr, u64 a1, u64 a2)
 {
@@ -40,6 +43,21 @@ static u64 gfx_ticks(void) { return (u64)gfx_sc3(XHG_SYS_TICKS, 0, 0); }
  * wakes on the next interrupt (keyboard included) */
 static i64 gfx_getkey(void) { return gfx_sc3(XHG_SYS_GETKEY, 0, 0); }
 static void gfx_yield(void) { gfx_sc3(XHG_SYS_YIELD, 0, 0); }
+
+/* V0.17: mouse poll. Fills *dx/*dy (signed, screen coords: +x right,
+ * +y down) and *btn (bit0 left, bit1 right, bit2 middle); returns 1
+ * when the mouse sent anything (movement or button change) since the
+ * last poll, 0 when nothing happened. */
+static i64 gfx_getmouse(i64 *dx, i64 *dy, i64 *btn)
+{
+    u64 ev = (u64)gfx_sc3(XHG_SYS_GETMOUSE, 0, 0);
+    u64 raw_dx = (ev >> 8) & 0xFFFF;
+    u64 raw_dy = (ev >> 24) & 0xFFFF;
+    *dx = (i64)(i16)(u16)raw_dx;
+    *dy = (i64)(i16)(u16)raw_dy;
+    *btn = (i64)(ev & 0x07);
+    return (i64)((ev >> 7) & 1);
+}
 
 /* ---- framebuffer state; colors are 0xRRGGBB, fb is XRGB32 LE ---- */
 static u64 GFX_W, GFX_H, GFX_PITCH;

@@ -73,6 +73,11 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
          * The IRQ1 ring already buffers keystrokes while the shell
          * is not polling, so a foreground task simply drains it. */
         return (u64)(i64)keyboard_poll();
+    case XHG_SYS_GETMOUSE:
+        /* V0.17: drain accumulated mouse deltas + button state.
+         * Packed u64: bits 0-7 buttons (L/R/M), 8-23 dx16, 24-39 dy16
+         * (two's complement, screen coords: +x right, +y down). */
+        return mouse_read();
     default:
         return (u64)XHG_ENOSYS;
     }

@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 16
-#define XHG_VERSION_STRING "XHG Turbo X V0.16"
+#define XHG_VERSION_MINOR 17
+#define XHG_VERSION_STRING "XHG Turbo X V0.17"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -60,7 +60,8 @@ typedef enum {
 #define XHG_SYS_NICE    26
 #define XHG_SYS_FBINFO  27
 #define XHG_SYS_GETKEY  28
-#define XHG_SYS_NR_MAX  XHG_SYS_GETKEY
+#define XHG_SYS_GETMOUSE 29
+#define XHG_SYS_NR_MAX  XHG_SYS_GETMOUSE
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -85,6 +86,8 @@ void console_fb_info(u64 out[4]);
 void intr_init(void);
 int  keyboard_getchar(void);   /* blocking */
 int  keyboard_poll(void);      /* non-blocking: -1 when empty */
+void mouse_init(void);         /* PS/2 aux: IRQ12, stream mode */
+u64  mouse_read(void);         /* packed event, resets accumulators */
 
 /* shell.c */
 void shell_run(void);

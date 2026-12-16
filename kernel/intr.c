@@ -62,6 +62,9 @@ void intr_init(void)
     outb(0x43, 0x36);
     outb(0x40, 11932 & 0xFF);
     outb(0x40, 11932 >> 8);
+
+    /* V0.17: PS/2 aux mouse on IRQ12 (no-op without a device). */
+    mouse_init();
 }
 
 /* ---- panic / crash / demand-paging path ----
@@ -149,6 +152,101 @@ int keyboard_poll(void)      /* non-blocking: -1 when the buffer is empty */
     return kbd_poll();
 }
 
+/* ---- PS/2 mouse (V0.17): aux port, IRQ12, 3-byte packets ----
+ * Stream mode, 1:1 scaling. The IRQ12 handler assembles packets and
+ * accumulates signed deltas + button state; GETMOUSE drains the
+ * accumulators atomically (V0.17). */
+#define PS2_DATA 0x60
+#define PS2_STAT 0x64
+#define PS2_CMD  0x64
+
+static void ps2_flush(void)
+{
+    for (int i = 0; i < 1000 && (inb(PS2_STAT) & 0x01); i++)
+        inb(PS2_DATA);
+}
+
+static int ps2_wait_wr(void)          /* input buffer clear -> may write */
+{
+    for (int i = 0; i < 100000; i++)
+        if (!(inb(PS2_STAT) & 0x02))
+            return 1;
+    return 0;
+}
+
+static int ps2_wait_rd(void)          /* output buffer full -> may read */
+{
+    for (int i = 0; i < 100000; i++)
+        if (inb(PS2_STAT) & 0x01)
+            return 1;
+    return 0;
+}
+
+static void mouse_cmd(u8 b)
+{
+    if (!ps2_wait_wr()) return;
+    outb(PS2_CMD, 0xD4);
+    if (!ps2_wait_wr()) return;
+    outb(PS2_DATA, b);
+    ps2_wait_rd();
+    inb(PS2_DATA);                               /* ack 0xFA */
+}
+
+void mouse_init(void)
+{
+    ps2_flush();
+    if (!ps2_wait_wr()) return;
+    outb(PS2_CMD, 0xA8);                         /* enable aux port */
+    if (!ps2_wait_wr()) return;
+    outb(PS2_CMD, 0x20);                         /* read config byte */
+    if (!ps2_wait_rd()) return;
+    u8 cfg = inb(PS2_DATA);
+    cfg |= 0x02;                                 /* IRQ12 enable */
+    cfg &= (u8)~0x20;                            /* mouse clock gate off */
+    if (!ps2_wait_wr()) return;
+    outb(PS2_CMD, 0x60);
+    if (!ps2_wait_wr()) return;
+    outb(PS2_DATA, cfg);
+    mouse_cmd(0xF6);                             /* defaults: 1:1, stream */
+    mouse_cmd(0xF4);                             /* enable data reporting */
+}
+
+static volatile u8  mbtn;
+static volatile i64 mdx, mdy;
+static volatile u8  mdirty;
+static volatile u8  mphase;
+static u8 mpkt[3];
+
+u64 mouse_read(void)   /* bit7 event flag | buttons | dx<<8 | dy<<24 */
+{
+    u64 out;
+    asm volatile("pushfq; cli" ::: "memory");
+    out = (u64)((mbtn & 0x07) | (mdirty ? 0x80 : 0))
+        | (((u64)(u16)(i16)mdx) << 8)
+        | (((u64)(u16)(i16)mdy) << 24);
+    mdx = 0; mdy = 0; mdirty = 0;
+    asm volatile("popfq" ::: "memory");
+    return out;
+}
+
+static void mouse_irq_byte(u8 d)
+{
+    if (mphase == 0 && !(d & 0x08))
+        return;                                  /* resync on bit-3 */
+    mpkt[mphase++] = d;
+    if (mphase < 3)
+        return;
+    mphase = 0;
+    mbtn = mpkt[0] & 0x07;
+    mdirty = 1;
+    i64 dx = (i64)(i8)mpkt[1];
+    i64 dy = (i64)(i8)mpkt[2];
+    if (mpkt[0] & 0x40) dx = 0;                  /* count overflow bits */
+    if (mpkt[0] & 0x80) dy = 0;
+    mdx += dx;
+    mdy -= dy;   /* PS/2 +y count = screen UP; keep screen coords (+y down) */
+}
+
 /* ---- IRQ dispatch ---- */
 void intr_irq_handler(u64 *frame)
 {
@@ -177,6 +275,14 @@ void intr_irq_handler(u64 *frame)
             }
         }
         outb(0x20, 0x20);
+        return;
+    }
+    if (irq == 12) {
+        u8 st = inb(0x64);
+        if (st & 0x01)
+            mouse_irq_byte(inb(0x60));
+        outb(0xA0, 0x20);
+        outb(0x20, 0x20);                        /* EOI slave + master */
         return;
     }
     /* other IRQs: EOI both controllers conservatively */

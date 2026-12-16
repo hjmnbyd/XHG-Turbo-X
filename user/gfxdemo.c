@@ -1,14 +1,16 @@
-/* XHG Turbo X V0.16 — gfxdemo: keyboard-driven window manager seed
+/* XHG Turbo X V0.17 — gfxdemo: keyboard + mouse window manager seed
  * (lingguang rewrite).
  *
- * V0.16 adds GETKEY=28 (non-blocking key read from the IRQ1 ring)
- * and YIELD to the userland surface. The demo turns the V0.15
- * window scene into a tiny interactive manager: three windows in a
- * mutable array, TAB cycles focus (focused window raises on top and
- * gets a yellow border), W/A/S/D moves the focused window in 16 px
- * steps (clamped to the desktop above the taskbar), Q quits with
- * code 42. Every event triggers a full-scene redraw — the "dirty
- * rectangle" optimization is left for a later version.
+ * V0.17 adds GETMOUSE=29: the PS/2 aux mouse (IRQ12) accumulates
+ * signed deltas + button state in the kernel; ring 3 drains it and
+ * drives a crosshair cursor. The demo keeps the V0.16 manager —
+ * three windows in a mutable array, TAB cycles focus (focused window
+ * raises on top and gets a yellow border), W/A/S/D moves the focused
+ * window in 16 px steps (clamped to the desktop above the taskbar),
+ * Q quits with code 42 — and the cursor paints on top of everything,
+ * turning red while the left button is held. Every event triggers a
+ * full-scene redraw — the "dirty rectangle" optimization is left for
+ * a later version.
  */
 #include "gfx.h"
 
@@ -30,6 +32,10 @@ static const gfx_win_t WIN_INIT[NW] = {
 };
 static gfx_win_t wins[NW];
 static int focus;
+
+/* V0.17 cursor state */
+static i64 mx = 512, my = 384;
+static i64 mbtn;
 
 static void clamp_win(gfx_win_t *w)
 {
@@ -75,15 +81,23 @@ static void draw_window(int i)
     win_end();
 }
 
+static void draw_cursor(void)
+{
+    u32 c = (mbtn & 1) ? 0xFF5252 : 0x00E5FF;
+    hline(mx - 4, mx + 4, my, c);
+    for (i64 yy = my - 4; yy <= my + 4; yy++)
+        put_px(mx, yy, c);
+}
+
 static void draw_all(void)
 {
     for (int y = 0; y < (i64)GFX_H; y++)
         for (int x = 0; x < (i64)GFX_W; x++)
             put_px(x, y, bg_px(x, y));
 
-    draw_text(64, 48, "XHG TURBO X V0.16", 0xFFFFFF, 3);
+    draw_text(64, 48, "XHG TURBO X V0.17", 0xFFFFFF, 3);
     hline(64, 64 + text_w(17, 3), 78, 0xFFFFFF);
-    draw_text(64, 100, "TAB FOCUS   W/A/S/D MOVE   Q QUIT", 0xFFFFFF, 1);
+    draw_text(64, 100, "TAB FOCUS   W/A/S/D MOVE   MOUSE   Q QUIT", 0xFFFFFF, 1);
     draw_taskbar();
 
     /* unfocused first, focused last: focus raises on top */
@@ -91,6 +105,8 @@ static void draw_all(void)
         if (i != focus)
             draw_window(i);
     draw_window(focus);
+
+    draw_cursor();
 }
 
 void _start(long argc, char **argv)
@@ -107,7 +123,9 @@ void _start(long argc, char **argv)
 
     for (;;) {
         i64 k = gfx_getkey();
-        if (k < 0) {
+        i64 dx, dy, nb;
+        i64 mev = gfx_getmouse(&dx, &dy, &nb);
+        if (k < 0 && !mev) {
             gfx_yield();
             continue;
         }
@@ -122,8 +140,18 @@ void _start(long argc, char **argv)
         case 'q':  gfx_exit_ok(42); break;
         default:   break;
         }
+        if (mev) {
+            mbtn = nb;
+            mx += dx; my += dy;
+            if (mx < 0) mx = 0;
+            if (my < 0) my = 0;
+            if (mx > (i64)GFX_W - 1)  mx = (i64)GFX_W - 1;
+            if (my > (i64)GFX_H - 1)  my = (i64)GFX_H - 1;
+            moved = 1;
+        }
         if (moved) {
-            clamp_win(w);
+            if (k >= 0 && k != 'q')
+                clamp_win(w);
             draw_all();
         }
     }
