@@ -68,6 +68,11 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
             return (u64)XHG_EINVAL;
         console_fb_info((u64 *)a1);
         return XHG_OK;
+    case XHG_SYS_GETKEY:
+        /* V0.16: non-blocking key read for ring-3 (-1 when empty).
+         * The IRQ1 ring already buffers keystrokes while the shell
+         * is not polling, so a foreground task simply drains it. */
+        return (u64)(i64)keyboard_poll();
     default:
         return (u64)XHG_ENOSYS;
     }

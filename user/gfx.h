@@ -23,7 +23,9 @@ typedef unsigned char u8;
 #define XHG_SYS_WRITE  2
 #define XHG_SYS_TICKS  5
 #define XHG_SYS_EXIT   1
+#define XHG_SYS_YIELD  4
 #define XHG_SYS_FBINFO 27
+#define XHG_SYS_GETKEY 28
 
 static i64 gfx_sc3(u64 nr, u64 a1, u64 a2)
 {
@@ -33,6 +35,11 @@ static i64 gfx_sc3(u64 nr, u64 a1, u64 a2)
 }
 
 static u64 gfx_ticks(void) { return (u64)gfx_sc3(XHG_SYS_TICKS, 0, 0); }
+
+/* V0.16: non-blocking key read (-1 when empty) + idle yield that
+ * wakes on the next interrupt (keyboard included) */
+static i64 gfx_getkey(void) { return gfx_sc3(XHG_SYS_GETKEY, 0, 0); }
+static void gfx_yield(void) { gfx_sc3(XHG_SYS_YIELD, 0, 0); }
 
 /* ---- framebuffer state; colors are 0xRRGGBB, fb is XRGB32 LE ---- */
 static u64 GFX_W, GFX_H, GFX_PITCH;

@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 15
-#define XHG_VERSION_STRING "XHG Turbo X V0.15"
+#define XHG_VERSION_MINOR 16
+#define XHG_VERSION_STRING "XHG Turbo X V0.16"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -59,7 +59,8 @@ typedef enum {
 #define XHG_SYS_ALARM   25
 #define XHG_SYS_NICE    26
 #define XHG_SYS_FBINFO  27
-#define XHG_SYS_NR_MAX  XHG_SYS_FBINFO
+#define XHG_SYS_GETKEY  28
+#define XHG_SYS_NR_MAX  XHG_SYS_GETKEY
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
