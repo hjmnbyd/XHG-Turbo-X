@@ -1,16 +1,15 @@
-/* XHG Turbo X V0.17 — gfxdemo: keyboard + mouse window manager seed
+/* XHG Turbo X V0.18 — gfxdemo: keyboard + mouse window manager seed
  * (lingguang rewrite).
  *
- * V0.17 adds GETMOUSE=29: the PS/2 aux mouse (IRQ12) accumulates
- * signed deltas + button state in the kernel; ring 3 drains it and
- * drives a crosshair cursor. The demo keeps the V0.16 manager —
- * three windows in a mutable array, TAB cycles focus (focused window
- * raises on top and gets a yellow border), W/A/S/D moves the focused
- * window in 16 px steps (clamped to the desktop above the taskbar),
- * Q quits with code 42 — and the cursor paints on top of everything,
- * turning red while the left button is held. Every event triggers a
- * full-scene redraw — the "dirty rectangle" optimization is left for
- * a later version.
+ * V0.18 adds title-bar dragging: pressing the left button hit-tests
+ * the window title bars topmost-first; a hit focuses/raises that
+ * window and grabs it (cursor offset remembered), motion while held
+ * moves the window (clamped to the desktop above the taskbar), and
+ * release drops it. The V0.16/V0.17 manager stays — TAB cycles
+ * focus, W/A/S/D moves the focused window in 16 px steps, Q quits
+ * with code 42, crosshair cursor paints on top (red while the left
+ * button is held). Every event triggers a full-scene redraw — the
+ * "dirty rectangle" optimization is left for a later version.
  */
 #include "gfx.h"
 
@@ -36,6 +35,28 @@ static int focus;
 /* V0.17 cursor state */
 static i64 mx = 512, my = 384;
 static i64 mbtn;
+
+/* V0.18 drag state: -1 = idle, else index of the grabbed window;
+ * grab_* remembers where inside the window the cursor pressed */
+static int drag = -1;
+static i64 grab_dx, grab_dy;
+
+/* topmost-first title-bar hit test; -1 when the press lands nowhere.
+ * The focused window is drawn last (= on top), so probe it first. */
+static int tb_hit(i64 px, i64 py)
+{
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < NW; i++) {
+            if ((pass == 0) != (i == focus))
+                continue;
+            const gfx_win_t *w = &wins[i];
+            if (px >= w->x && px < w->x + w->w
+             && py >= w->y && py < w->y + WIN_TB)
+                return i;
+        }
+    }
+    return -1;
+}
 
 static void clamp_win(gfx_win_t *w)
 {
@@ -95,9 +116,9 @@ static void draw_all(void)
         for (int x = 0; x < (i64)GFX_W; x++)
             put_px(x, y, bg_px(x, y));
 
-    draw_text(64, 48, "XHG TURBO X V0.17", 0xFFFFFF, 3);
+    draw_text(64, 48, "XHG TURBO X V0.18", 0xFFFFFF, 3);
     hline(64, 64 + text_w(17, 3), 78, 0xFFFFFF);
-    draw_text(64, 100, "TAB FOCUS   W/A/S/D MOVE   MOUSE   Q QUIT", 0xFFFFFF, 1);
+    draw_text(64, 100, "TAB FOCUS   W/A/S/D MOVE   DRAG TITLE   Q QUIT", 0xFFFFFF, 1);
     draw_taskbar();
 
     /* unfocused first, focused last: focus raises on top */
@@ -147,6 +168,24 @@ void _start(long argc, char **argv)
             if (my < 0) my = 0;
             if (mx > (i64)GFX_W - 1)  mx = (i64)GFX_W - 1;
             if (my > (i64)GFX_H - 1)  my = (i64)GFX_H - 1;
+            /* V0.18 drag state machine */
+            if (mbtn & 1) {
+                if (drag < 0) {              /* press: grab a title bar */
+                    int hit = tb_hit(mx, my);
+                    if (hit >= 0) {
+                        focus = hit;         /* grabbed window raises */
+                        drag = hit;
+                        grab_dx = mx - wins[hit].x;
+                        grab_dy = my - wins[hit].y;
+                    }
+                } else {                     /* held: follow the cursor */
+                    wins[drag].x = mx - grab_dx;
+                    wins[drag].y = my - grab_dy;
+                    clamp_win(&wins[drag]);
+                }
+            } else {
+                drag = -1;                   /* release: drop it */
+            }
             moved = 1;
         }
         if (moved) {
