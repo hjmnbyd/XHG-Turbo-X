@@ -1,16 +1,16 @@
-/* XHG Turbo X V0.20 — gfxdemo: keyboard + mouse window manager seed
+/* XHG Turbo X V0.21 — gfxdemo: keyboard + mouse window manager seed
  * (lingguang rewrite).
  *
- * V0.20 adds maximize/restore: pressing M toggles the focused window
- * between its own rect and the full desktop (0,0,1024,744); the old
- * rect is saved per slot and restored on the second press. Maximized
- * windows ignore WASD moves and title-bar dragging (grab still
- * focuses), and their close box sits at the top-right of the full
- * desktop. The V0.19 machinery stays — dynamic window set (close box
- * removes, N spawns with cascade/palette/auto-focus, alive-slot
- * table, TAB cycles live slots), V0.18 title-bar dragging, W/A/S/D
- * 16 px moves, Q quits with code 42, crosshair cursor red while the
- * left button is held, full-scene redraw per event.
+ * V0.21 adds the taskbar START button: clicking it toggles a popup
+ * menu above the taskbar with two items — NEW WINDOW (same as N) and
+ * MAXIMIZE (same as M). Clicking an item runs it and closes the
+ * menu; clicking anywhere else just dismisses the menu. The V0.20
+ * machinery stays — maximize/restore with per-slot saved rects,
+ * maximized windows ignore moves/drags, full-desktop close box — as
+ * does V0.19's dynamic window set (close box removes, N spawns with
+ * cascade/palette/auto-focus, alive-slot table, TAB cycles live
+ * slots), V0.18 title-bar dragging, Q quits with code 42, crosshair
+ * cursor red while the left button is held, full-scene redraw.
  */
 #include "gfx.h"
 
@@ -47,6 +47,14 @@ static i64 grab_dx, grab_dy;
 /* V0.20 maximize state: per-slot flag + saved rect (x,y,w,h) */
 static int maxed[MAXW];
 static i64 savedr[MAXW][4];
+
+/* V0.21 START menu: popup above the taskbar, two items */
+#define MENU_X  8
+#define MENU_Y  696
+#define MENU_W  150
+#define MENU_IH 22
+#define MENU_N  2
+static int menu_open;
 
 static void set_title(int i, int num)
 {
@@ -89,12 +97,67 @@ static void clamp_win(gfx_win_t *w)
     if (w->y + w->h > 744)         w->y = 744 - w->h;
 }
 
+/* V0.21: shared actions for the keyboard and the START menu */
+static void spawn_win(void)
+{
+    if (nwin >= MAXW)
+        return;
+    static const u32 pal[3][4] = {
+        { 0xB71C1C, 0xD32F2F, 0x1B1010, 0xFF8A80 },
+        { 0xF57F17, 0xFBC02D, 0x1A1800, 0xFFE57F },
+        { 0x1B5E20, 0x388E3C, 0x0E1A0F, 0xA5D6A7 },
+    };
+    int slot = -1;
+    for (int i = 0; i < MAXW; i++)
+        if (!alive[i]) { slot = i; break; }
+    if (slot < 0)
+        return;
+    gfx_win_t *nw = &wins[slot];
+    int kk = spawn_count % 3;
+    kinds[slot] = kk;
+    nw->x = 60 + (spawn_count % 5) * 48;
+    nw->y = 100 + (spawn_count % 4) * 40;
+    nw->w = 300; nw->h = 200;
+    nw->border = pal[kk][0]; nw->tbcol = pal[kk][1];
+    nw->bgcol = pal[kk][2];  nw->txtcol = pal[kk][3];
+    set_title(slot, spawn_count + 4);
+    nw->title = titles[slot];
+    alive[slot] = 1;
+    focus = slot;
+    nwin++; spawn_count++;
+}
+
+static void toggle_max(int i)
+{
+    gfx_win_t *w = &wins[i];
+    if (maxed[i]) {
+        w->x = savedr[i][0]; w->y = savedr[i][1];
+        w->w = savedr[i][2]; w->h = savedr[i][3];
+        maxed[i] = 0;
+    } else {
+        savedr[i][0] = w->x; savedr[i][1] = w->y;
+        savedr[i][2] = w->w; savedr[i][3] = w->h;
+        w->x = 0; w->y = 0; w->w = GFX_W; w->h = 744;
+        maxed[i] = 1;
+    }
+}
+
 static void draw_taskbar(void)
 {
     fill_rect(0, 744, 1024, 24, 0x222222);
     hline(0, 1023, 744, 0x000000);
     fill_rect(8, 748, 56, 16, 0x1E88E5);
     draw_text(14, 752, "START", 0xFFFFFF, 1);
+}
+
+/* V0.21: START popup menu, drawn above the taskbar on top of windows */
+static void draw_menu(void)
+{
+    fill_rect(MENU_X, MENU_Y, MENU_W, MENU_N * MENU_IH + 8, 0x2B2B2B);
+    hline(MENU_X, MENU_X + MENU_W - 1, MENU_Y, 0x555555);
+    hline(MENU_X, MENU_X + MENU_W - 1, MENU_Y + MENU_N * MENU_IH + 7, 0x555555);
+    draw_text(MENU_X + 10, MENU_Y + 7, "NEW WINDOW", 0xFFFFFF, 1);
+    draw_text(MENU_X + 10, MENU_Y + MENU_IH + 7, "MAXIMIZE", 0xFFFFFF, 1);
 }
 
 static void draw_window(int i)
@@ -139,9 +202,9 @@ static void draw_all(void)
         for (int x = 0; x < (i64)GFX_W; x++)
             put_px(x, y, bg_px(x, y));
 
-    draw_text(64, 48, "XHG TURBO X V0.20", 0xFFFFFF, 3);
+    draw_text(64, 48, "XHG TURBO X V0.21", 0xFFFFFF, 3);
     hline(64, 64 + text_w(17, 3), 78, 0xFFFFFF);
-    draw_text(64, 100, "TAB FOCUS  WASD MOVE  DRAG TITLE  N NEW  X CLOSE  M MAX  Q QUIT",
+    draw_text(64, 100, "TAB FOCUS  WASD MOVE  DRAG TITLE  N NEW  X CLOSE  M MAX  START  Q QUIT",
               0xFFFFFF, 1);
     draw_taskbar();
 
@@ -150,6 +213,15 @@ static void draw_all(void)
         if (alive[i] && i != focus)
             draw_window(i);
     draw_window(focus);
+
+    /* a maximized window's +5 drop shadow overhangs onto the taskbar
+     * (windows are clamped above y=744, so only the shadow reaches it):
+     * repaint the taskbar so the bar stays clean */
+    for (int i = 0; i < MAXW; i++)
+        if (alive[i] && maxed[i]) { draw_taskbar(); break; }
+
+    if (menu_open)
+        draw_menu();
 
     draw_cursor();
 }
@@ -187,47 +259,13 @@ void _start(long argc, char **argv)
         case 'a':  if (!maxed[focus]) { w->x -= 16; moved = 1; } break;
         case 'd':  if (!maxed[focus]) { w->x += 16; moved = 1; } break;
         case 'q':  gfx_exit_ok(42); break;
-        case 'm': {                      /* V0.20: maximize / restore */
-            if (maxed[focus]) {
-                w->x = savedr[focus][0]; w->y = savedr[focus][1];
-                w->w = savedr[focus][2]; w->h = savedr[focus][3];
-                maxed[focus] = 0;
-            } else {
-                savedr[focus][0] = w->x; savedr[focus][1] = w->y;
-                savedr[focus][2] = w->w; savedr[focus][3] = w->h;
-                w->x = 0; w->y = 0; w->w = GFX_W; w->h = 744;
-                maxed[focus] = 1;
-            }
+        case 'm':                        /* V0.20: maximize / restore */
+            toggle_max(focus);
             moved = 1;
             break;
-        }
         case 'n':                        /* V0.19: spawn a window */
-            if (nwin < MAXW) {
-                static const u32 pal[3][4] = {
-                    { 0xB71C1C, 0xD32F2F, 0x1B1010, 0xFF8A80 },
-                    { 0xF57F17, 0xFBC02D, 0x1A1800, 0xFFE57F },
-                    { 0x1B5E20, 0x388E3C, 0x0E1A0F, 0xA5D6A7 },
-                };
-                int slot = -1;
-                for (int i = 0; i < MAXW; i++)
-                    if (!alive[i]) { slot = i; break; }
-                if (slot < 0)
-                    break;
-                gfx_win_t *nw = &wins[slot];
-                int kk = spawn_count % 3;
-                kinds[slot] = kk;
-                nw->x = 60 + (spawn_count % 5) * 48;
-                nw->y = 100 + (spawn_count % 4) * 40;
-                nw->w = 300; nw->h = 200;
-                nw->border = pal[kk][0]; nw->tbcol = pal[kk][1];
-                nw->bgcol = pal[kk][2];  nw->txtcol = pal[kk][3];
-                set_title(slot, spawn_count + 4);
-                nw->title = titles[slot];
-                alive[slot] = 1;
-                focus = slot;
-                nwin++; spawn_count++;
-                moved = 1;
-            }
+            spawn_win();
+            moved = 1;
             break;
         default:   break;
         }
@@ -240,9 +278,24 @@ void _start(long argc, char **argv)
             if (my < 0) my = 0;
             if (mx > (i64)GFX_W - 1)  mx = (i64)GFX_W - 1;
             if (my > (i64)GFX_H - 1)  my = (i64)GFX_H - 1;
-            /* V0.18 drag + V0.19 close state machine */
+            /* V0.21 START menu, then V0.18 drag + V0.19 close */
             if (mbtn & 1) {
-                if (drag < 0) {              /* press: close or grab */
+                if (drag < 0) {              /* press */
+                    if (mx >= 8 && mx < 64 && my >= 748 && my < 764) {
+                        menu_open = !menu_open;   /* START button */
+                        moved = 1;
+                    } else if (menu_open) {
+                        if (mx >= MENU_X && mx < MENU_X + MENU_W
+                         && my >= MENU_Y && my < MENU_Y + MENU_N * MENU_IH + 8) {
+                            int item = (int)((my - MENU_Y) / MENU_IH);
+                            menu_open = 0;
+                            if (item == 0) spawn_win();      /* NEW WINDOW */
+                            else if (item == 1) toggle_max(focus);  /* MAXIMIZE */
+                        } else {
+                            menu_open = 0;   /* click outside: dismiss only */
+                        }
+                        moved = 1;
+                    } else {
                     int hit = hit_probe(mx, my, 1);
                     if (hit >= 0 && nwin > 1) {   /* close box */
                         alive[hit] = 0;
@@ -261,6 +314,7 @@ void _start(long argc, char **argv)
                                 grab_dy = my - wins[hit].y;
                             }
                         }
+                    }
                     }
                 } else {                     /* held: follow the cursor */
                     wins[drag].x = mx - grab_dx;
