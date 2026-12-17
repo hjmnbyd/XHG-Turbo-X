@@ -1,16 +1,16 @@
-/* XHG Turbo X V0.19 — gfxdemo: keyboard + mouse window manager seed
+/* XHG Turbo X V0.20 — gfxdemo: keyboard + mouse window manager seed
  * (lingguang rewrite).
  *
- * V0.19 makes the window set dynamic: clicking a window's close box
- * (the X in the title bar) removes it, pressing N spawns a new one
- * (cascading position, palette-cycled colors, auto-focus), TAB still
- * cycles focus among the live windows, and the close box is
- * hit-tested topmost-first like the title bar. Windows are kept in a
- * fixed slot table with an alive flag (no array shifting, titles stay
- * put); array order is z-order, focus draws last. The V0.18 machinery
- * stays — title-bar dragging (grab = focus/raise, follow, drop),
- * W/A/S/D 16 px moves, Q quits with code 42, crosshair cursor red
- * while the left button is held, full-scene redraw per event.
+ * V0.20 adds maximize/restore: pressing M toggles the focused window
+ * between its own rect and the full desktop (0,0,1024,744); the old
+ * rect is saved per slot and restored on the second press. Maximized
+ * windows ignore WASD moves and title-bar dragging (grab still
+ * focuses), and their close box sits at the top-right of the full
+ * desktop. The V0.19 machinery stays — dynamic window set (close box
+ * removes, N spawns with cascade/palette/auto-focus, alive-slot
+ * table, TAB cycles live slots), V0.18 title-bar dragging, W/A/S/D
+ * 16 px moves, Q quits with code 42, crosshair cursor red while the
+ * left button is held, full-scene redraw per event.
  */
 #include "gfx.h"
 
@@ -43,6 +43,10 @@ static i64 mbtn;
 /* V0.18 drag state: -1 = idle, else index of the grabbed window */
 static int drag = -1;
 static i64 grab_dx, grab_dy;
+
+/* V0.20 maximize state: per-slot flag + saved rect (x,y,w,h) */
+static int maxed[MAXW];
+static i64 savedr[MAXW][4];
 
 static void set_title(int i, int num)
 {
@@ -135,9 +139,9 @@ static void draw_all(void)
         for (int x = 0; x < (i64)GFX_W; x++)
             put_px(x, y, bg_px(x, y));
 
-    draw_text(64, 48, "XHG TURBO X V0.19", 0xFFFFFF, 3);
+    draw_text(64, 48, "XHG TURBO X V0.20", 0xFFFFFF, 3);
     hline(64, 64 + text_w(17, 3), 78, 0xFFFFFF);
-    draw_text(64, 100, "TAB FOCUS  WASD MOVE  DRAG TITLE  N NEW  X CLOSE  Q QUIT",
+    draw_text(64, 100, "TAB FOCUS  WASD MOVE  DRAG TITLE  N NEW  X CLOSE  M MAX  Q QUIT",
               0xFFFFFF, 1);
     draw_taskbar();
 
@@ -178,11 +182,25 @@ void _start(long argc, char **argv)
             do { f = (f + 1) % MAXW; } while (!alive[f]);
             focus = f; moved = 1; break;
         }
-        case 'w':  w->y -= 16; moved = 1; break;
-        case 's':  w->y += 16; moved = 1; break;
-        case 'a':  w->x -= 16; moved = 1; break;
-        case 'd':  w->x += 16; moved = 1; break;
+        case 'w':  if (!maxed[focus]) { w->y -= 16; moved = 1; } break;
+        case 's':  if (!maxed[focus]) { w->y += 16; moved = 1; } break;
+        case 'a':  if (!maxed[focus]) { w->x -= 16; moved = 1; } break;
+        case 'd':  if (!maxed[focus]) { w->x += 16; moved = 1; } break;
         case 'q':  gfx_exit_ok(42); break;
+        case 'm': {                      /* V0.20: maximize / restore */
+            if (maxed[focus]) {
+                w->x = savedr[focus][0]; w->y = savedr[focus][1];
+                w->w = savedr[focus][2]; w->h = savedr[focus][3];
+                maxed[focus] = 0;
+            } else {
+                savedr[focus][0] = w->x; savedr[focus][1] = w->y;
+                savedr[focus][2] = w->w; savedr[focus][3] = w->h;
+                w->x = 0; w->y = 0; w->w = GFX_W; w->h = 744;
+                maxed[focus] = 1;
+            }
+            moved = 1;
+            break;
+        }
         case 'n':                        /* V0.19: spawn a window */
             if (nwin < MAXW) {
                 static const u32 pal[3][4] = {
@@ -237,9 +255,11 @@ void _start(long argc, char **argv)
                         hit = hit_probe(mx, my, 0);   /* title bar */
                         if (hit >= 0) {
                             focus = hit;         /* grabbed window raises */
-                            drag = hit;
-                            grab_dx = mx - wins[hit].x;
-                            grab_dy = my - wins[hit].y;
+                            if (!maxed[hit]) {   /* V0.20: maximized won't drag */
+                                drag = hit;
+                                grab_dx = mx - wins[hit].x;
+                                grab_dy = my - wins[hit].y;
+                            }
                         }
                     }
                 } else {                     /* held: follow the cursor */
