@@ -252,6 +252,6 @@ AH=42h 扩展读有缺陷（实测 8 扇区都读不出，CHS 读正常），挂
 
 ## 目录
 
-- `kernel/` — 内核 C/汇编源码（entry.S 沿用豆包 V0.3 骨架，其余为重写）
+- `kernel/` — 内核 C/汇编源码
 - `boot/` — XHG OS 血统的引导链（boot.asm + stage2.asm，nasm 参数化）
 - `build.sh` / `rebuild_image.sh` — 构建与组镜像脚本
