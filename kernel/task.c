@@ -6,7 +6,9 @@
  *     are the non-blocking pair, PIPE_GB blocks like PIPE_RB, PIPE_DEL
  *     frees a pipe and wakes its parked readers (they retry and see
  *     -1). Tasks park per-pipe (blocked_pipe), so a write only wakes
- *     the readers of that pipe.
+ *     the readers of that pipe. V0.23: PIPE_WB is the blocking write
+ *     — a full pipe parks the writer, and a read wakes it (symmetry
+ *     with the V0.10 blocking read).
  *   - Priorities: NICE sets prio 0..3 (3 = highest). pick_next picks
  *     the highest-prio runnable task (ties rotate in slot order), and
  *     the timer tick only preempts when the best candidate is at least
@@ -612,7 +614,9 @@ i64 pipe_put(i64 id, const u8 *buf, u64 len)
 }
 
 /* Non-blocking read from pipe id. Returns bytes read, -1 on an
- * invalid id, 0 when empty. */
+ * invalid id, 0 when empty. Wakes tasks parked on a full-pipe
+ * PIPE_WB write (V0.23): freed space lets their restarted syscall
+ * make progress. */
 i64 pipe_read_from(i64 id, u8 *buf, u64 len)
 {
     if (!pipe_valid(id))
@@ -623,6 +627,10 @@ i64 pipe_read_from(i64 id, u8 *buf, u64 len)
         buf[n++] = p->buf[p->tail];
         p->tail = (p->tail + 1) % PIPE_CAP;
     }
+    if (n > 0)
+        for (int i = 0; i < TASK_MAX; i++)
+            if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
+                tasks[i].blocked_pipe = -1;
     return (i64)n;
 }
 

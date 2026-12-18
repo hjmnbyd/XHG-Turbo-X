@@ -81,6 +81,12 @@ user_pipeb_start:
 .globl user_pipeb_end
 user_pipeb_end:
 
+.globl user_pipewb_start
+user_pipewb_start:
+    .incbin "build/user/pipewb.elf"
+.globl user_pipewb_end
+user_pipewb_end:
+
 .globl user_fs_start
 user_fs_start:
     .incbin "build/user/fsdemo.elf"

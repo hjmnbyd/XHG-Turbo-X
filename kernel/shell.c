@@ -51,7 +51,7 @@ static void cmd_help(void)
     console_puts("  run <name> - run a ring-3 demo (extra words = argv):\n");
     console_puts("     hello | crash | grow | brk | fs | args | hotp | gfx\n");
     console_puts("  tasks [name] - scheduler demos:\n");
-    console_puts("     fork (default) | wait | kill | sig | pipeb | ping | alarm | prio\n");
+    console_puts("     fork (default) | wait | kill | sig | pipeb | pipewb | ping | alarm | prio\n");
     console_puts("  runbg   - background task; shell stays live\n");
     console_puts("  jobs    - background task status\n");
     console_puts("  clear   - clear the screen\n");
@@ -84,6 +84,8 @@ extern const u8 user_sig_start[];
 extern const u8 user_sig_end[];
 extern const u8 user_pipeb_start[];
 extern const u8 user_pipeb_end[];
+extern const u8 user_pipewb_start[];
+extern const u8 user_pipewb_end[];
 extern const u8 user_fs_start[];
 extern const u8 user_fs_end[];
 extern const u8 user_ping_start[];
@@ -224,6 +226,9 @@ static void cmd_tasks(int argc, char **argv)
     } else if (xhg_streq(name, "pipeb")) {
         start = user_pipeb_start;
         end   = user_pipeb_end;
+    } else if (xhg_streq(name, "pipewb")) {
+        start = user_pipewb_start;
+        end   = user_pipewb_end;
     } else if (xhg_streq(name, "ping")) {
         start = user_ping_start;
         end   = user_ping_end;

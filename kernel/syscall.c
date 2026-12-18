@@ -54,6 +54,8 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return (u64)pipe_get((i64)a1, (u8 *)a2, a3);
     case XHG_SYS_PIPE_GB:
         return (u64)XHG_ENOSYS;          /* handled in the int gate */
+    case XHG_SYS_PIPE_WB:
+        return (u64)XHG_ENOSYS;          /* handled in the int gate */
     case XHG_SYS_PIPE_DEL:
         return (u64)pipe_del((i64)a1);
     case XHG_SYS_FDEL:
@@ -132,6 +134,21 @@ void syscall_int_handler(u64 *frame)
          * -1 instead of parking forever. */
         i64 n = pipe_read_from((i64)a1, (u8 *)a2, a3);
         if (n != 0) {                    /* data or error */
+            frame[14] = (u64)n;
+            return;
+        }
+        frame[14] = (u64)task_block_current(frame, (int)a1);
+        return;
+    }
+    if (nr == XHG_SYS_PIPE_WB) {
+        /* V0.23: blocking pipe write, mirror of PIPE_GB. A write that
+         * makes progress (or errors) returns immediately; a write to
+         * a full pipe parks the caller on that pipe — a read (or the
+         * pipe's deletion) wakes it, ring 3 resumes with ERESTART and
+         * the user wrapper retries. Parking only happens when nothing
+         * was written yet, so the retry never double-writes. */
+        i64 n = pipe_put((i64)a1, (const u8 *)a2, a3);
+        if (n != 0) {                    /* progress or error */
             frame[14] = (u64)n;
             return;
         }

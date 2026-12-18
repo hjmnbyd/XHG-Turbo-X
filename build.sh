@@ -13,7 +13,7 @@ mkdir -p build build/user
 rm -f build/*.o build/*.elf build/*.bin build/user/*.o build/user/*.elf build/user/*.bin
 
 echo "[0/4] Building ring-3 user programs (ELF64)..."
-for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo pipeb fsdemo pingpong alarmdemo priodemo argsdemo hotpdemo gfxdemo; do
+for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo pipeb pipewb fsdemo pingpong alarmdemo priodemo argsdemo hotpdemo gfxdemo; do
     "$CC" $UCFLAGS -c "user/$src.c" -o "build/user/$src.o"
     ld -T user/link.ld -o "build/user/$src.elf" "build/user/$src.o"
 done

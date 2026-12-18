@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 22
-#define XHG_VERSION_STRING "XHG Turbo X V0.22"
+#define XHG_VERSION_MINOR 23
+#define XHG_VERSION_STRING "XHG Turbo X V0.23"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -61,7 +61,8 @@ typedef enum {
 #define XHG_SYS_FBINFO  27
 #define XHG_SYS_GETKEY  28
 #define XHG_SYS_GETMOUSE 29
-#define XHG_SYS_NR_MAX  XHG_SYS_GETMOUSE
+#define XHG_SYS_PIPE_WB 30          /* V0.23: blocking pipe write */
+#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_WB
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
