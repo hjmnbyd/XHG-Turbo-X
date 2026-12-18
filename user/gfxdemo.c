@@ -1,16 +1,17 @@
-/* XHG Turbo X V0.21 — gfxdemo: keyboard + mouse window manager seed
+/* XHG Turbo X V0.22 — gfxdemo: keyboard + mouse window manager seed
  * (lingguang rewrite).
  *
- * V0.21 adds the taskbar START button: clicking it toggles a popup
- * menu above the taskbar with two items — NEW WINDOW (same as N) and
- * MAXIMIZE (same as M). Clicking an item runs it and closes the
- * menu; clicking anywhere else just dismisses the menu. The V0.20
- * machinery stays — maximize/restore with per-slot saved rects,
- * maximized windows ignore moves/drags, full-desktop close box — as
- * does V0.19's dynamic window set (close box removes, N spawns with
- * cascade/palette/auto-focus, alive-slot table, TAB cycles live
- * slots), V0.18 title-bar dragging, Q quits with code 42, crosshair
- * cursor red while the left button is held, full-scene redraw.
+ * V0.22 adds dirty-rectangle redraw: instead of repainting the whole
+ * 1024x768 scene on every event, each event damages only the rects it
+ * touches (old/new window rects incl. the +5 drop shadow, cursor
+ * crosshair, popup menu) and draw_all repaints just their bounding
+ * box, clipped via the new gfx.h clip lock. Pressing R toggles dirty
+ * mode on/off and prints the framebuffer-write count of the previous
+ * stretch to serial, so the saving is measurable. The V0.21 machinery
+ * stays — START button with NEW WINDOW / MAXIMIZE popup, maximize/
+ * restore with per-slot saved rects, dynamic window set, title-bar
+ * dragging, Q quits with code 42, crosshair cursor red while the
+ * left button is held.
  */
 #include "gfx.h"
 
@@ -55,6 +56,56 @@ static i64 savedr[MAXW][4];
 #define MENU_IH 22
 #define MENU_N  2
 static int menu_open;
+
+/* V0.22 dirty-rectangle redraw: events damage rects, draw_all
+ * repaints only the damage bounding box (or everything in full
+ * mode / when damage grows past the fallback threshold). */
+static int dirty_mode = 1;
+static int dmg_full = 1;                 /* next redraw paints all */
+static int dmg_x0, dmg_y0, dmg_x1, dmg_y1;   /* bounding box, inclusive */
+static long draw_count;                  /* V0.22 debug: draw_all calls */
+
+static void dmg_all(void) { dmg_full = 1; }
+
+static void dmg_add(int x0, int y0, int x1, int y1)
+{
+    if (dmg_full)
+        return;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > (i64)GFX_W - 1)  x1 = (i64)GFX_W - 1;
+    if (y1 > (i64)GFX_H - 1)  y1 = (i64)GFX_H - 1;
+    if (x0 > x1 || y0 > y1)
+        return;
+    if (dmg_x0 > dmg_x1) {               /* first rect */
+        dmg_x0 = x0; dmg_y0 = y0; dmg_x1 = x1; dmg_y1 = y1;
+    } else {
+        if (x0 < dmg_x0) dmg_x0 = x0;
+        if (y0 < dmg_y0) dmg_y0 = y0;
+        if (x1 > dmg_x1) dmg_x1 = x1;
+        if (y1 > dmg_y1) dmg_y1 = y1;
+    }
+    /* past the fallback point, a full repaint is cheaper */
+    if ((i64)(dmg_x1 - dmg_x0 + 1) * (dmg_y1 - dmg_y0 + 1)
+        > (i64)GFX_W * GFX_H * 3 / 5)
+        dmg_all();
+}
+
+/* window rect incl. the +5 drop shadow and 1px border */
+static void dmg_win(const gfx_win_t *w)
+{
+    dmg_add(w->x, w->y, w->x + w->w + 5, w->y + w->h + 5);
+}
+
+static void dmg_cursor(i64 cx, i64 cy)
+{
+    dmg_add(cx - 4, cy - 4, cx + 4, cy + 4);
+}
+
+static void dmg_menu(void)
+{
+    dmg_add(MENU_X, MENU_Y, MENU_X + MENU_W, MENU_Y + MENU_N * MENU_IH + 8);
+}
 
 static void set_title(int i, int num)
 {
@@ -198,21 +249,46 @@ static void draw_cursor(void)
 
 static void draw_all(void)
 {
-    for (int y = 0; y < (i64)GFX_H; y++)
-        for (int x = 0; x < (i64)GFX_W; x++)
+    int bx0, by0, bx1, by1;
+
+    if (dmg_full) {                       /* V0.22: full repaint */
+        bx0 = 0; by0 = 0; bx1 = GFX_W - 1; by1 = GFX_H - 1;
+    } else {
+        if (dmg_x0 > dmg_x1)
+            return;                       /* nothing damaged */
+        bx0 = dmg_x0; by0 = dmg_y0; bx1 = dmg_x1; by1 = dmg_y1;
+    }
+    draw_count++;
+
+    /* V0.22: lock the damage rect as the outer clip — win_draw's
+     * internal clip management intersects with it instead of
+     * replacing it, so only the damaged area is touched. */
+    clip_lock_set(bx0, by0, bx1 + 1, by1 + 1);
+
+    for (int y = by0; y <= by1; y++)
+        for (int x = bx0; x <= bx1; x++)
             put_px(x, y, bg_px(x, y));
 
-    draw_text(64, 48, "XHG TURBO X V0.21", 0xFFFFFF, 3);
+    draw_text(64, 48, "XHG TURBO X V0.22", 0xFFFFFF, 3);
     hline(64, 64 + text_w(17, 3), 78, 0xFFFFFF);
     draw_text(64, 100, "TAB FOCUS  WASD MOVE  DRAG TITLE  N NEW  X CLOSE  M MAX  START  Q QUIT",
               0xFFFFFF, 1);
     draw_taskbar();
 
-    /* unfocused first, focused last: focus raises on top */
+    /* unfocused first, focused last: focus raises on top; a window
+     * only repaints when its rect (incl. +5 shadow) meets the damage */
     for (int i = 0; i < MAXW; i++)
-        if (alive[i] && i != focus)
+        if (alive[i] && i != focus
+         && wins[i].x <= bx1 && wins[i].x + wins[i].w + 5 > bx0
+         && wins[i].y <= by1 && wins[i].y + wins[i].h + 5 > by0)
             draw_window(i);
-    draw_window(focus);
+    if (wins[focus].x <= bx1 && wins[focus].x + wins[focus].w + 5 > bx0
+     && wins[focus].y <= by1 && wins[focus].y + wins[focus].h + 5 > by0)
+        draw_window(focus);
+
+    /* win_end left the clip at the focus window's client: re-lock the
+     * damage rect for the layers above the windows */
+    clip_set(bx0, by0, bx1 + 1, by1 + 1);
 
     /* a maximized window's +5 drop shadow overhangs onto the taskbar
      * (windows are clamped above y=744, so only the shadow reaches it):
@@ -224,6 +300,70 @@ static void draw_all(void)
         draw_menu();
 
     draw_cursor();
+
+    clip_lock_off();
+
+    dmg_full = 0;
+    dmg_x0 = 1; dmg_y0 = 0; dmg_x1 = 0; dmg_y1 = 0;   /* empty again */
+}
+
+/* V0.22: print "<head><n> BOX=x0,y0-x1,y1\n" to serial (SYS_WRITE) */
+static void print_stat(const char *head, long n)
+{
+    char buf[64];
+    int p = 0;
+    while (head[p] && p < (int)sizeof(buf) - 32)
+        buf[p] = head[p], p++;
+    char num[12];
+    int d = 0;
+    if (n == 0)
+        num[d++] = '0';
+    while (n > 0) {
+        num[d++] = (char)('0' + (int)(n % 10));
+        n /= 10;
+    }
+    while (d > 0)
+        buf[p++] = num[--d];
+    /* last damage box, for debugging */
+    const char *tail = " BOX=";
+    for (d = 0; tail[d]; d++)
+        buf[p++] = tail[d];
+    long v[4] = { dmg_x0, dmg_y0, dmg_x1, dmg_y1 };
+    for (int i = 0; i < 4; i++) {
+        if (i == 1 || i == 3)
+            buf[p++] = ',';
+        if (i == 2)
+            buf[p++] = '-';
+        long u = v[i];
+        d = 0;
+        if (u == 0)
+            num[d++] = '0';
+        while (u > 0) {
+            num[d++] = (char)('0' + (int)(u % 10));
+            u /= 10;
+        }
+        while (d > 0)
+            buf[p++] = num[--d];
+    }
+    /* V0.22 debug: draw_all calls since last print */
+    const char *ev = " EV=";
+    for (d = 0; ev[d]; d++)
+        buf[p++] = ev[d];
+    {
+        long u = draw_count;
+        d = 0;
+        if (u == 0)
+            num[d++] = '0';
+        while (u > 0) {
+            num[d++] = (char)('0' + (int)(u % 10));
+            u /= 10;
+        }
+        while (d > 0)
+            buf[p++] = num[--d];
+    }
+    draw_count = 0;
+    buf[p++] = '\n';
+    gfx_sc3(XHG_SYS_WRITE, (u64)buf, (u64)p);
 }
 
 void _start(long argc, char **argv)
@@ -247,6 +387,15 @@ void _start(long argc, char **argv)
             continue;
         }
         int moved = 0;
+        /* V0.22: snapshot the scene so the damage diff after the
+         * event covers every rect the event actually touched */
+        gfx_win_t oldw[MAXW];
+        int olda[MAXW], ofocus = focus, omenu = menu_open;
+        i64 omx = mx, omy = my;
+        for (int i = 0; i < MAXW; i++) {
+            oldw[i] = wins[i];
+            olda[i] = alive[i];
+        }
         gfx_win_t *w = &wins[focus];
         switch (k) {
         case '\t': {                     /* next live slot (V0.19) */
@@ -259,6 +408,17 @@ void _start(long argc, char **argv)
         case 'a':  if (!maxed[focus]) { w->x -= 16; moved = 1; } break;
         case 'd':  if (!maxed[focus]) { w->x += 16; moved = 1; } break;
         case 'q':  gfx_exit_ok(42); break;
+        case 'r': {                      /* V0.22: dirty-redraw toggle+stats */
+            static const char m1[] = "REDRAW MODE=DIRTY PX=";
+            static const char m2[] = "REDRAW MODE=FULL PX=";
+            print_stat(dirty_mode ? m1 : m2, px_count_get());
+            px_count_reset();
+            dirty_mode = !dirty_mode;
+            /* no dmg_all() here: FULL keeps the screen complete, so
+             * switching back to DIRTY can continue from empty damage;
+             * pending dirty rects are simply absorbed by FULL mode */
+            break;
+        }
         case 'm':                        /* V0.20: maximize / restore */
             toggle_max(focus);
             moved = 1;
@@ -326,7 +486,34 @@ void _start(long argc, char **argv)
             }
             moved = 1;
         }
-        if (moved)
+        if (moved) {
+            /* V0.22: diff the snapshot into damage rects */
+            if (!dirty_mode) {
+                dmg_all();
+            } else {
+                for (int i = 0; i < MAXW; i++) {
+                    if (olda[i] && alive[i]) {
+                        if (oldw[i].x != wins[i].x || oldw[i].y != wins[i].y
+                         || oldw[i].w != wins[i].w || oldw[i].h != wins[i].h) {
+                            dmg_win(&oldw[i]);
+                            dmg_win(&wins[i]);
+                        }
+                    } else if (olda[i]) {
+                        dmg_win(&oldw[i]);       /* closed */
+                    } else if (alive[i]) {
+                        dmg_win(&wins[i]);       /* spawned */
+                    }
+                }
+                if (ofocus != focus) {           /* border + z-order change */
+                    dmg_win(&oldw[ofocus]);
+                    dmg_win(&wins[focus]);
+                }
+                if (omenu != menu_open)
+                    dmg_menu();
+                dmg_cursor(omx, omy);
+                dmg_cursor(mx, my);
+            }
             draw_all();
+        }
     }
 }

@@ -95,10 +95,27 @@ static void gfx_exit_bad(void)
  * drops everything outside; window content draws through it. ---- */
 static int CL_ON, CL_X0, CL_Y0, CL_X1, CL_Y1;
 
-static void clip_off(void) { CL_ON = 0; }
+/* ---- V0.22: clip lock. While locked, clip_off is a no-op and
+ * clip_set intersects with the locked rect, so an outer damage clip
+ * survives win_draw's internal clip management. ---- */
+static int CL_LOCK, CL_LX0, CL_LY0, CL_LX1, CL_LY1;
+
+/* ---- V0.22: framebuffer write counter, for redraw-cost stats. ---- */
+static long PX_COUNT;
+
+static void px_count_reset(void) { PX_COUNT = 0; }
+static long px_count_get(void) { return PX_COUNT; }
+
+static void clip_off(void) { if (!CL_LOCK) CL_ON = 0; }
 
 static void clip_set(int x0, int y0, int x1, int y1)
 {
+    if (CL_LOCK) {   /* intersect with the locked damage rect */
+        if (x0 < CL_LX0) x0 = CL_LX0;
+        if (y0 < CL_LY0) y0 = CL_LY0;
+        if (x1 > CL_LX1) x1 = CL_LX1;
+        if (y1 > CL_LY1) y1 = CL_LY1;
+    }
     CL_ON = 1;
     CL_X0 = x0; CL_Y0 = y0; CL_X1 = x1; CL_Y1 = y1;
     if (CL_X0 < 0) CL_X0 = 0;
@@ -107,12 +124,27 @@ static void clip_set(int x0, int y0, int x1, int y1)
     if (CL_Y1 > (i64)GFX_H) CL_Y1 = (i64)GFX_H;
 }
 
+static void clip_lock_set(int x0, int y0, int x1, int y1)
+{
+    CL_LOCK = 0;
+    clip_set(x0, y0, x1, y1);
+    CL_LX0 = CL_X0; CL_LY0 = CL_Y0; CL_LX1 = CL_X1; CL_LY1 = CL_Y1;
+    CL_LOCK = 1;
+}
+
+static void clip_lock_off(void)
+{
+    CL_LOCK = 0;
+    CL_ON = 0;
+}
+
 static void put_px(int x, int y, u32 c)
 {
     if (x < 0 || y < 0 || x >= (i64)GFX_W || y >= (i64)GFX_H)
         return;
     if (CL_ON && (x < CL_X0 || x >= CL_X1 || y < CL_Y0 || y >= CL_Y1))
         return;
+    PX_COUNT++;
     *(u32 *)((u8 *)gfx_fb + (u64)y * GFX_PITCH + (u64)x * 4) = c;
 }
 
@@ -322,7 +354,9 @@ typedef struct {
 
 static void win_draw(const gfx_win_t *w)
 {
-    clip_off();
+    clip_set(0, 0, GFX_W, GFX_H);   /* full screen; under a V0.22 clip
+    * lock this intersects back to the locked damage rect, so each
+    * window starts from the outer clip, not the previous client */
     /* drop shadow, offset +5 */
     fill_rect(w->x + 5, w->y + 5, w->w, w->h, 0x1A1A1A);
     /* body + border */
