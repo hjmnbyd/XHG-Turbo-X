@@ -53,7 +53,10 @@ struct task {
     int  kill_pending;    /* KILL received, dies at next ring-3 tick */
     /* V0.10: signals + blocking */
     u64  handlers[XHG_SIG_MAX]; /* 0 = none, else handler address */
-    i32  pending_sig;     /* -1 = none, else 1..XHG_SIG_MAX */
+    /* V0.24: pending-signal FIFO (was the single pending_sig slot) */
+    i32  sigq[XHG_SIGQ_LEN];    /* 0 = empty, else 1..XHG_SIG_MAX */
+    int  sigq_head;             /* index of the oldest pending signal */
+    int  sigq_count;            /* queued signals */
     int  in_handler;      /* running a handler: no nested delivery */
     u64  sigframe[FRAME_QWORDS]; /* interrupted frame, kept for SIGRET */
     int  blocked_pipe;    /* -1 = running, else parked on this pipe */
@@ -151,6 +154,44 @@ static void __attribute__((noreturn)) switch_to(int n)
  * switch / trampoline — single CPU, IF=0), exit code is kept for WAIT.
  * Zombie children are reaped right away; running ones re-parent to
  * their grandparent. */
+/* ---- V0.24: pending-signal FIFO ---- */
+
+/* Clear the queue (task birth, reaping, slot reuse). */
+static void sigq_reset(struct task *t)
+{
+    for (int i = 0; i < XHG_SIGQ_LEN; i++)
+        t->sigq[i] = 0;
+    t->sigq_head = 0;
+    t->sigq_count = 0;
+}
+
+/* Queue sig for later delivery. A repeat of an already-queued signal
+ * collapses into the pending one (standard-signal semantics) and
+ * still reports success; returns -1 only when the queue is full. */
+static int sigq_push(struct task *t, int sig)
+{
+    for (int i = 0; i < XHG_SIGQ_LEN; i++)
+        if (t->sigq[i] == sig)
+            return 0;
+    if (t->sigq_count == XHG_SIGQ_LEN)
+        return -1;
+    t->sigq[(t->sigq_head + t->sigq_count) % XHG_SIGQ_LEN] = (i32)sig;
+    t->sigq_count++;
+    return 0;
+}
+
+/* Dequeue the oldest pending signal; 0 when the queue is empty. */
+static int sigq_pop(struct task *t)
+{
+    if (t->sigq_count == 0)
+        return 0;
+    int sig = t->sigq[t->sigq_head];
+    t->sigq[t->sigq_head] = 0;
+    t->sigq_head = (t->sigq_head + 1) % XHG_SIGQ_LEN;
+    t->sigq_count--;
+    return sig;
+}
+
 static void zombify(int me, i64 code)
 {
     kfree((void *)(tasks[me].ksp_top - KSTACK_SIZE));
@@ -159,7 +200,7 @@ static void zombify(int me, i64 code)
     tasks[me].exit_code = code;
     tasks[me].ksp = 0;
     tasks[me].kill_pending = 0;
-    tasks[me].pending_sig = -1;
+    sigq_reset(&tasks[me]);
     tasks[me].in_handler = 0;
     tasks[me].blocked_pipe = -1;
     tasks[me].alarm_at = 0;
@@ -190,7 +231,7 @@ static void clear_slot(int i)
     tasks[i].zombie = 0;
     tasks[i].parent = -1;
     tasks[i].kill_pending = 0;
-    tasks[i].pending_sig = -1;
+    sigq_reset(&tasks[i]);
     tasks[i].in_handler = 0;
     tasks[i].blocked_pipe = -1;
     tasks[i].alarm_at = 0;
@@ -246,7 +287,7 @@ void task_timer_tick(u64 *frame)
         return;
 
     /* V0.11: alarm check, before signal delivery. A fired alarm with
-     * a handler becomes a pending signal (one at a time); without a
+     * a handler becomes a queued signal (V0.24 FIFO); without a
      * handler the task dies like an unhandled SIGNAL. */
     if (tasks[current].alarm_sig > 0 &&
         xhg_ticks >= (u64)tasks[current].alarm_at) {
@@ -254,8 +295,7 @@ void task_timer_tick(u64 *frame)
         tasks[current].alarm_sig = 0;
         tasks[current].alarm_at = 0;
         if (tasks[current].handlers[asig - 1] != 0) {
-            if (tasks[current].pending_sig < 0)
-                tasks[current].pending_sig = (i32)asig;
+            sigq_push(&tasks[current], asig);   /* full queue: lost */
         } else {
             console_puts("\n*** task ");
             console_puthex((u64)current);
@@ -268,26 +308,28 @@ void task_timer_tick(u64 *frame)
 
     /* V0.10: deliver a pending signal before anything else. Only
      * ring-3 frames get a handler jump, and never while one is
-     * already running (SIGRET unwinds it first). */
-    if (!tasks[current].in_handler && tasks[current].pending_sig > 0) {
-        int sig = tasks[current].pending_sig;
-        u64 handler = tasks[current].handlers[sig - 1];
-        tasks[current].pending_sig = -1;
+     * already running (SIGRET unwinds it first). V0.24: one signal
+     * pops per tick from the FIFO, oldest first. */
+    if (!tasks[current].in_handler) {
+        int sig = sigq_pop(&tasks[current]);
+        if (sig > 0) {
+            u64 handler = tasks[current].handlers[sig - 1];
 
-        if (handler != 0) {
-            for (int q = 0; q < FRAME_QWORDS; q++)
-                tasks[current].sigframe[q] = frame[q];
-            tasks[current].in_handler = 1;
-            frame[16] = handler;                    /* RIP = handler */
-            frame[10] = (u64)sig;                   /* RDI = signal */
-            frame[19] = (frame[19] - 128) & ~15ull; /* pad below RSP */
-        } else {
-            console_puts("\n*** task ");
-            console_puthex((u64)current);
-            console_puts(": signal ");
-            console_puthex((u64)sig);
-            console_puts(" without a handler - killed\n");
-            task_finish(XHG_EXIT_SIGNALED);         /* noreturn */
+            if (handler != 0) {
+                for (int q = 0; q < FRAME_QWORDS; q++)
+                    tasks[current].sigframe[q] = frame[q];
+                tasks[current].in_handler = 1;
+                frame[16] = handler;                    /* RIP = handler */
+                frame[10] = (u64)sig;                   /* RDI = signal */
+                frame[19] = (frame[19] - 128) & ~15ull; /* pad below RSP */
+            } else {
+                console_puts("\n*** task ");
+                console_puthex((u64)current);
+                console_puts(": signal ");
+                console_puthex((u64)sig);
+                console_puts(" without a handler - killed\n");
+                task_finish(XHG_EXIT_SIGNALED);         /* noreturn */
+            }
         }
     }
 
@@ -351,7 +393,7 @@ i64 task_fork(u64 *parent_frame)
     child->zombie = 0;
     child->kill_pending = 0;
     child->parent = current;
-    child->pending_sig = -1;
+    sigq_reset(child);
     child->in_handler = 0;
     child->blocked_pipe = -1;
     child->alarm_at = 0;
@@ -460,10 +502,9 @@ i64 task_signal(i64 pid, i64 sig)
         tasks[pid].kill_pending = 1;
         return 0;
     }
-    if (tasks[pid].pending_sig > 0)
-        return -1;                       /* one pending signal at a time */
-    tasks[pid].pending_sig = (i32)sig;
-    return 0;
+    /* V0.24: queue the signal. A repeat of an already-pending signal
+     * collapses (success); -1 only when the FIFO is full. */
+    return sigq_push(&tasks[pid], (int)sig);
 }
 
 /* SIGRET: leave the handler, restore the interrupted frame. Noreturn;
@@ -666,7 +707,7 @@ static void task_launch_slot0(u64 entry, u64 rsp, u64 argc, u64 argv)
     tasks[0].zombie = 0;
     tasks[0].kill_pending = 0;
     tasks[0].parent = -1;
-    tasks[0].pending_sig = -1;
+    sigq_reset(&tasks[0]);
     tasks[0].in_handler = 0;
     tasks[0].blocked_pipe = -1;
     tasks[0].alarm_at = 0;

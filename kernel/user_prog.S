@@ -81,6 +81,12 @@ user_pipeb_start:
 .globl user_pipeb_end
 user_pipeb_end:
 
+.globl user_sigq_start
+user_sigq_start:
+    .incbin "build/user/sigq.elf"
+.globl user_sigq_end
+user_sigq_end:
+
 .globl user_pipewb_start
 user_pipewb_start:
     .incbin "build/user/pipewb.elf"

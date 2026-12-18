@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 23
-#define XHG_VERSION_STRING "XHG Turbo X V0.23"
+#define XHG_VERSION_MINOR 24
+#define XHG_VERSION_STRING "XHG Turbo X V0.24"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -66,6 +66,8 @@ typedef enum {
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
+/* V0.24: per-task pending-signal FIFO depth */
+#define XHG_SIGQ_LEN 8
 
 /* user grow window: ring-3 faults here map the 2MiB on demand (intr.c) */
 #define USER_GROW_BASE  0x03400000ull
