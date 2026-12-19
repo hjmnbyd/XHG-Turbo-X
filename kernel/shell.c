@@ -51,7 +51,7 @@ static void cmd_help(void)
     console_puts("  run <name> - run a ring-3 demo (extra words = argv):\n");
     console_puts("     hello | crash | grow | brk | fs | args | hotp | gfx\n");
     console_puts("  tasks [name] - scheduler demos:\n");
-    console_puts("     fork (default) | wait | kill | sig | sigq | schedstat | pipeb | pipewb | ping | alarm | prio\n");
+    console_puts("     fork (default) | wait | kill | sig | sigq | schedstat | fsdir | pipeb | pipewb | ping | alarm | prio\n");
     console_puts("  runbg   - background task; shell stays live\n");
     console_puts("  jobs    - background task status\n");
     console_puts("  clear   - clear the screen\n");
@@ -86,6 +86,8 @@ extern const u8 user_pipeb_start[];
 extern const u8 user_pipeb_end[];
 extern const u8 user_schedstat_start[];
 extern const u8 user_schedstat_end[];
+extern const u8 user_fsdir_start[];
+extern const u8 user_fsdir_end[];
 extern const u8 user_sigq_start[];
 extern const u8 user_sigq_end[];
 extern const u8 user_pipewb_start[];
@@ -233,6 +235,9 @@ static void cmd_tasks(int argc, char **argv)
     } else if (xhg_streq(name, "schedstat")) {
         start = user_schedstat_start;
         end   = user_schedstat_end;
+    } else if (xhg_streq(name, "fsdir")) {
+        start = user_fsdir_start;
+        end   = user_fsdir_end;
     } else if (xhg_streq(name, "sigq")) {
         start = user_sigq_start;
         end   = user_sigq_end;

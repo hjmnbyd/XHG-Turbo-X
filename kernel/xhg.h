@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 25
-#define XHG_VERSION_STRING "XHG Turbo X V0.25"
+#define XHG_VERSION_MINOR 26
+#define XHG_VERSION_STRING "XHG Turbo X V0.26"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -63,7 +63,9 @@ typedef enum {
 #define XHG_SYS_GETMOUSE 29
 #define XHG_SYS_PIPE_WB 30          /* V0.23: blocking pipe write */
 #define XHG_SYS_SCHEDSTAT 31        /* V0.25: scheduler statistics */
-#define XHG_SYS_NR_MAX  XHG_SYS_SCHEDSTAT
+#define XHG_SYS_FMKDIR  32          /* V0.26: ramfs directory create */
+#define XHG_SYS_FLSBUF  33          /* V0.26: ramfs list into buffer */
+#define XHG_SYS_NR_MAX  XHG_SYS_FLSBUF
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -150,6 +152,8 @@ void task_sigret(void);                     /* noreturn: leave the handler */
 i64  task_alarm(i64 delay_ticks, i64 sig);
 i64  task_nice(i64 prio);
 i64  task_schedstat(u64 *out);   /* V0.25 */
+i64  ramfs_mkdir(const char *path);          /* V0.26 */
+i64  ramfs_list(const char *dir, void *buf, u64 max); /* V0.26 */
 
 /* V0.10: blocking pipe read (PIPE_RB/PIPE_GB). Parks the caller with
  * an ERESTART frame when the pipe is empty; returns -1 if it cannot

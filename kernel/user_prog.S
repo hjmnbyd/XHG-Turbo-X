@@ -87,6 +87,12 @@ user_schedstat_start:
 .globl user_schedstat_end
 user_schedstat_end:
 
+.globl user_fsdir_start
+user_fsdir_start:
+    .incbin "build/user/fsdir.elf"
+.globl user_fsdir_end
+user_fsdir_end:
+
 .globl user_sigq_start
 user_sigq_start:
     .incbin "build/user/sigq.elf"
