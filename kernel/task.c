@@ -57,6 +57,8 @@ struct task {
     i32  sigq[XHG_SIGQ_LEN];    /* 0 = empty, else 1..XHG_SIG_MAX */
     int  sigq_head;             /* index of the oldest pending signal */
     int  sigq_count;            /* queued signals */
+    u64  sched_count;           /* V0.25: times picked by the scheduler */
+    u64  run_ticks;             /* V0.25: timer ticks spent running */
     int  in_handler;      /* running a handler: no nested delivery */
     u64  sigframe[FRAME_QWORDS]; /* interrupted frame, kept for SIGRET */
     int  blocked_pipe;    /* -1 = running, else parked on this pipe */
@@ -143,6 +145,7 @@ static int pick_next(int from)
 static void __attribute__((noreturn)) switch_to(int n)
 {
     current = n;
+    tasks[n].sched_count++;              /* V0.25: picked again */
     slice_ticks = 0;
     tss_set_rsp0(tasks[n].ksp_top);
     task_switch_asm(tasks[n].ksp);
@@ -192,6 +195,16 @@ static int sigq_pop(struct task *t)
     return sig;
 }
 
+/* V0.25: scheduler statistics for the calling task. Returns the
+ * number of times this task was picked; when out is non-NULL it also
+ * receives the timer ticks this task has spent running. */
+i64 task_schedstat(u64 *out)
+{
+    if (out != 0)
+        *out = tasks[current].run_ticks;
+    return (i64)tasks[current].sched_count;
+}
+
 static void zombify(int me, i64 code)
 {
     kfree((void *)(tasks[me].ksp_top - KSTACK_SIZE));
@@ -232,6 +245,8 @@ static void clear_slot(int i)
     tasks[i].parent = -1;
     tasks[i].kill_pending = 0;
     sigq_reset(&tasks[i]);
+    tasks[i].sched_count = 0;
+    tasks[i].run_ticks = 0;
     tasks[i].in_handler = 0;
     tasks[i].blocked_pipe = -1;
     tasks[i].alarm_at = 0;
@@ -341,6 +356,7 @@ void task_timer_tick(u64 *frame)
         task_finish(XHG_EXIT_SIGNALED);         /* noreturn */
     }
 
+    tasks[current].run_ticks++;          /* V0.25: one tick on CPU */
     slice_ticks++;
     if (slice_ticks < QUANTUM_TICKS)
         return;
@@ -394,6 +410,8 @@ i64 task_fork(u64 *parent_frame)
     child->kill_pending = 0;
     child->parent = current;
     sigq_reset(child);
+    child->sched_count = 0;
+    child->run_ticks = 0;
     child->in_handler = 0;
     child->blocked_pipe = -1;
     child->alarm_at = 0;
@@ -708,6 +726,8 @@ static void task_launch_slot0(u64 entry, u64 rsp, u64 argc, u64 argv)
     tasks[0].kill_pending = 0;
     tasks[0].parent = -1;
     sigq_reset(&tasks[0]);
+    tasks[0].sched_count = 0;
+    tasks[0].run_ticks = 0;
     tasks[0].in_handler = 0;
     tasks[0].blocked_pipe = -1;
     tasks[0].alarm_at = 0;

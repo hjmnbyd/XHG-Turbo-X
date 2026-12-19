@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 24
-#define XHG_VERSION_STRING "XHG Turbo X V0.24"
+#define XHG_VERSION_MINOR 25
+#define XHG_VERSION_STRING "XHG Turbo X V0.25"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -62,7 +62,8 @@ typedef enum {
 #define XHG_SYS_GETKEY  28
 #define XHG_SYS_GETMOUSE 29
 #define XHG_SYS_PIPE_WB 30          /* V0.23: blocking pipe write */
-#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_WB
+#define XHG_SYS_SCHEDSTAT 31        /* V0.25: scheduler statistics */
+#define XHG_SYS_NR_MAX  XHG_SYS_SCHEDSTAT
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -148,6 +149,7 @@ void task_sigret(void);                     /* noreturn: leave the handler */
 /* V0.11: alarm (delay 0 cancels) and priority (0..3, 3 highest) */
 i64  task_alarm(i64 delay_ticks, i64 sig);
 i64  task_nice(i64 prio);
+i64  task_schedstat(u64 *out);   /* V0.25 */
 
 /* V0.10: blocking pipe read (PIPE_RB/PIPE_GB). Parks the caller with
  * an ERESTART frame when the pipe is empty; returns -1 if it cannot

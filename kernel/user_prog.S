@@ -81,6 +81,12 @@ user_pipeb_start:
 .globl user_pipeb_end
 user_pipeb_end:
 
+.globl user_schedstat_start
+user_schedstat_start:
+    .incbin "build/user/schedstat.elf"
+.globl user_schedstat_end
+user_schedstat_end:
+
 .globl user_sigq_start
 user_sigq_start:
     .incbin "build/user/sigq.elf"
