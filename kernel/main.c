@@ -10,7 +10,7 @@ static void print_boot_info(void)
     console_puts(" (lingguang rewrite)\n");
     console_puts("Native 64-bit long-mode kernel, self-lit console: serial + VBE framebuffer\n");
     console_puts("ABI: XHG64 native system calls; Linux compatibility layer disabled\n");
-    console_puts("Now with: multi-pipes + argv + alarm + priorities + bigger ramfs\n");
+    console_puts("Now with: disk filesystem on the ATA block device + ramfs dirs + WM\n");
 }
 
 void kmain(void)

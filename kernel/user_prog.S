@@ -99,6 +99,12 @@ user_disk_start:
 .globl user_disk_end
 user_disk_end:
 
+.globl user_dfs_start
+user_dfs_start:
+    .incbin "build/user/dfs.elf"
+.globl user_dfs_end
+user_dfs_end:
+
 .globl user_sigq_start
 user_sigq_start:
     .incbin "build/user/sigq.elf"
