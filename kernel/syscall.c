@@ -70,6 +70,10 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return (u64)ramfs_mkdir((const char *)a1);
     case XHG_SYS_FLSBUF:
         return (u64)ramfs_list((const char *)a1, (void *)a2, a3);
+    case XHG_SYS_DREAD:
+        return (u64)ata_read_sector((u32)a1, (u8 *)a2);
+    case XHG_SYS_DWRITE:
+        return (u64)ata_write_sector((u32)a1, (const u8 *)a2);
     case XHG_SYS_FBINFO:
         /* a1 = user pointer to 4 u64s: w/h/pitch/phys-addr */
         if (a1 == 0)

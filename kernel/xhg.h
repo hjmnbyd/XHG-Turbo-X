@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 26
-#define XHG_VERSION_STRING "XHG Turbo X V0.26"
+#define XHG_VERSION_MINOR 27
+#define XHG_VERSION_STRING "XHG Turbo X V0.27"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -65,7 +65,9 @@ typedef enum {
 #define XHG_SYS_SCHEDSTAT 31        /* V0.25: scheduler statistics */
 #define XHG_SYS_FMKDIR  32          /* V0.26: ramfs directory create */
 #define XHG_SYS_FLSBUF  33          /* V0.26: ramfs list into buffer */
-#define XHG_SYS_NR_MAX  XHG_SYS_FLSBUF
+#define XHG_SYS_DREAD   34          /* V0.27: disk sector read */
+#define XHG_SYS_DWRITE  35          /* V0.27: disk sector write */
+#define XHG_SYS_NR_MAX  XHG_SYS_DWRITE
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -152,6 +154,8 @@ void task_sigret(void);                     /* noreturn: leave the handler */
 i64  task_alarm(i64 delay_ticks, i64 sig);
 i64  task_nice(i64 prio);
 i64  task_schedstat(u64 *out);   /* V0.25 */
+i64  ata_read_sector(u32 lba, u8 *buf);      /* V0.27 */
+i64  ata_write_sector(u32 lba, const u8 *buf); /* V0.27 */
 i64  ramfs_mkdir(const char *path);          /* V0.26 */
 i64  ramfs_list(const char *dir, void *buf, u64 max); /* V0.26 */
 

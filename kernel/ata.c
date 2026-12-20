@@ -1,0 +1,99 @@
+/* XHG Turbo X V0.27 — ATA PIO block device (lingguang rewrite).
+ * First block layer for the storage roadmap: single-sector read and
+ * write on the primary ATA master (the boot disk itself). The image
+ * below the boot stages is reserved — stage1/stage2/kernel/ledger
+ * live in the low LBAs — so user data starts at DATA_LBA and the
+ * driver refuses anything outside [DATA_LBA, SECTOR_COUNT).
+ * PIO with busy-wait, no interrupts, no DMA: same style as the
+ * ledger writer, now with a real read path.
+ */
+#include "xhg.h"
+
+#define ATA_DATA       0x1F0
+#define ATA_SECCOUNT   0x1F2
+#define ATA_LBA_LO     0x1F3
+#define ATA_LBA_MID    0x1F4
+#define ATA_LBA_HI     0x1F5
+#define ATA_DRIVE      0x1F6
+#define ATA_STATUS     0x1F7
+#define ATA_CMD_READ   0x20
+#define ATA_CMD_WRITE  0x30
+#define ATA_CMD_FLUSH  0xE7
+
+/* 1.44MB floppy image geometry: 2880 sectors of 512 bytes. The low
+ * region holds boot stages, kernel and the ledger (LBA 450). */
+#define SECTOR_COUNT   2880
+#define DATA_LBA       512
+
+static inline void outb(u16 p, u8 v){ asm volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
+static inline u8   inb(u16 p){ u8 v; asm volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
+static inline void outsw_rep(u16 p, const void *buf, int words)
+{
+    asm volatile("rep outsw" : "+S"(buf), "+c"(words) : "d"(p) : "memory");
+}
+static inline void insw_rep(u16 p, void *buf, int words)
+{
+    asm volatile("rep insw" : "+D"(buf), "+c"(words) : "d"(p) : "memory");
+}
+
+static int ata_wait_not_busy(void)
+{
+    for (int i = 0; i < 1000000; i++)
+        if (!(inb(ATA_STATUS) & 0x80))   /* BSY clear */
+            return 0;
+    return -1;
+}
+
+static int ata_wait_drq(void)
+{
+    for (int i = 0; i < 1000000; i++) {
+        u8 st = inb(ATA_STATUS);
+        if (st & 0x80)                   /* BSY: keep waiting */
+            continue;
+        if (st & 0x01 || st & 0x20)      /* ERR or DF */
+            return -1;
+        if (st & 0x08)                   /* DRQ set: data ready */
+            return 0;
+    }
+    return -1;
+}
+
+static void ata_setup_lba(u32 lba)
+{
+    outb(ATA_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
+    outb(ATA_SECCOUNT, 1);
+    outb(ATA_LBA_LO, lba & 0xFF);
+    outb(ATA_LBA_MID, (lba >> 8) & 0xFF);
+    outb(ATA_LBA_HI, (lba >> 16) & 0xFF);
+}
+
+i64 ata_read_sector(u32 lba, u8 *buf)
+{
+    if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
+        return -1;
+    if (ata_wait_not_busy() != 0)
+        return -1;
+    ata_setup_lba(lba);
+    outb(ATA_STATUS, ATA_CMD_READ);
+    if (ata_wait_drq() != 0)
+        return -1;
+    insw_rep(ATA_DATA, buf, 256);
+    return 0;
+}
+
+i64 ata_write_sector(u32 lba, const u8 *buf)
+{
+    if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
+        return -1;
+    if (ata_wait_not_busy() != 0)
+        return -1;
+    ata_setup_lba(lba);
+    outb(ATA_STATUS, ATA_CMD_WRITE);
+    if (ata_wait_drq() != 0)
+        return -1;
+    outsw_rep(ATA_DATA, buf, 256);
+    outb(ATA_STATUS, ATA_CMD_FLUSH);
+    if (ata_wait_not_busy() != 0)
+        return -1;
+    return 0;
+}

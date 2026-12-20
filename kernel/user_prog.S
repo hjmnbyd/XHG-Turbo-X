@@ -93,6 +93,12 @@ user_fsdir_start:
 .globl user_fsdir_end
 user_fsdir_end:
 
+.globl user_disk_start
+user_disk_start:
+    .incbin "build/user/disk.elf"
+.globl user_disk_end
+user_disk_end:
+
 .globl user_sigq_start
 user_sigq_start:
     .incbin "build/user/sigq.elf"
