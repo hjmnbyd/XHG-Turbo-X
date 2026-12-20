@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.28 — mini disk filesystem demo (lingguang rewrite).
+/* XHG Turbo X V0.29 — mini disk filesystem demo (lingguang rewrite).
  * A tiny user-space filesystem built directly on the V0.27 block
  * device syscalls (DREAD=34 / DWRITE=35): no kernel changes, only
  * disk sectors. Layout on the boot disk:
@@ -257,6 +257,37 @@ static void load_and_check(const char *name, u32 len)
     put_str(" bytes verified\n");
 }
 
+/* V0.29: free the inode slot; data sectors are simply abandoned */
+static void dfs_delete(const char *name)
+{
+    int slot = ino_find(name);
+    if (slot < 0)
+        fail(11);                   /* deleting a missing file */
+    sread(INO_LBA);
+    sec[slot * INO_SZ + USED_OFF] = 0;
+    swrite(INO_LBA);
+    if (ino_find(name) >= 0)
+        fail(12);                   /* still visible after delete */
+}
+
+static void create_delete_check(const char *name, u32 len)
+{
+    create_and_check(name, len);
+    dfs_delete(name);
+    put_str("[dfs] ");
+    put_str(name);
+    put_str(" deleted\n");
+}
+
+static void absent_check(const char *name)
+{
+    if (ino_find(name) >= 0)
+        fail(13);                   /* deletion did not persist */
+    put_str("[dfs] ");
+    put_str(name);
+    put_str(" absent after reboot (delete persisted)\n");
+}
+
 void _start(u64 id) __attribute__((section(".text.start")));
 void _start(u64 id)
 {
@@ -268,11 +299,19 @@ void _start(u64 id)
         dfs_format();
         put_str("[dfs] fresh disk, formatted (XDFS v1)\n");
         create_and_check("hello.txt", 1536);
+        /* delete then recreate: the freed slot must be reusable */
         create_and_check("world.bin", 1000);
+        dfs_delete("world.bin");
+        put_str("[dfs] world.bin deleted\n");
+        create_and_check("world.bin", 1000);
+        put_str("[dfs] world.bin recreated in freed slot\n");
+        /* create + delete a scratch file: the delete must persist */
+        create_delete_check("tmp.dat", 512);
     } else {
         put_str("[dfs] found existing XDFS filesystem\n");
         load_and_check("hello.txt", 1536);
         load_and_check("world.bin", 1000);
+        absent_check("tmp.dat");
     }
     dfs_list();
 
