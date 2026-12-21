@@ -110,6 +110,8 @@ extern const u8 user_hotp_start[];
 extern const u8 user_hotp_end[];
 extern const u8 user_gfx_start[];
 extern const u8 user_gfx_end[];
+extern const u8 user_notes_start[];
+extern const u8 user_notes_end[];
 
 /* V0.10: load an embedded ELF64 image and report its entry point.
  * Returns 0 and sets *entry on success, -1 on a malformed image. */
@@ -133,6 +135,7 @@ static const struct prog progs[] = {
     { "args",  user_args_start,  user_args_end  },
     { "hotp",  user_hotp_start,  user_hotp_end  },
     { "gfx",   user_gfx_start,   user_gfx_end   },
+    { "notes", user_notes_start, user_notes_end },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 

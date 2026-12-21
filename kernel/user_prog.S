@@ -158,3 +158,9 @@ user_gfx_start:
     .incbin "build/user/gfxdemo.elf"
 .globl user_gfx_end
 user_gfx_end:
+
+.globl user_notes_start
+user_notes_start:
+    .incbin "build/user/notes.elf"
+.globl user_notes_end
+user_notes_end:
