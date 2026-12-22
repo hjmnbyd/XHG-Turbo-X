@@ -164,3 +164,9 @@ user_notes_start:
     .incbin "build/user/notes.elf"
 .globl user_notes_end
 user_notes_end:
+
+.globl user_bigpipe_start
+user_bigpipe_start:
+    .incbin "build/user/bigpipe.elf"
+.globl user_bigpipe_end
+user_bigpipe_end:

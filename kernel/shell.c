@@ -112,6 +112,8 @@ extern const u8 user_gfx_start[];
 extern const u8 user_gfx_end[];
 extern const u8 user_notes_start[];
 extern const u8 user_notes_end[];
+extern const u8 user_bigpipe_start[];
+extern const u8 user_bigpipe_end[];
 
 /* V0.10: load an embedded ELF64 image and report its entry point.
  * Returns 0 and sets *entry on success, -1 on a malformed image. */
@@ -136,6 +138,7 @@ static const struct prog progs[] = {
     { "hotp",  user_hotp_start,  user_hotp_end  },
     { "gfx",   user_gfx_start,   user_gfx_end   },
     { "notes", user_notes_start, user_notes_end },
+    { "bigpipe", user_bigpipe_start, user_bigpipe_end },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 
@@ -266,6 +269,9 @@ static void cmd_tasks(int argc, char **argv)
     } else if (xhg_streq(name, "prio")) {
         start = user_prio_start;
         end   = user_prio_end;
+    } else if (xhg_streq(name, "bigpipe")) {
+        start = user_bigpipe_start;
+        end   = user_bigpipe_end;
     } else if (!xhg_streq(name, "fork")) {
         console_puts("tasks: unknown demo '");
         console_puts(name);

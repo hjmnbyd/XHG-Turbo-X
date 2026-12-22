@@ -48,6 +48,9 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return XHG_OK;
     case XHG_SYS_PIPE_NEW:
         return (u64)pipe_new();
+    case XHG_SYS_PIPE_BIG:
+        /* V0.32: big pipe with a caller-chosen kmalloc'd ring buffer */
+        return (u64)pipe_big((i64)a1);
     case XHG_SYS_PIPE_PUT:
         return (u64)pipe_put((i64)a1, (const u8 *)a2, a3);
     case XHG_SYS_PIPE_GET:

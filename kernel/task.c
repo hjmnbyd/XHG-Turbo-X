@@ -37,7 +37,13 @@
 #define STACK_STRIDE    0x200000ull
 
 #define PIPE_CAP        256
-#define PIPE_COUNT      4           /* pipe 0 = legacy global pipe */
+#define PIPE_COUNT      8           /* pipe 0 = legacy global pipe */
+/* V0.32: pipes 1..3 keep their static 256-byte buffers; pipes 4..7 are
+ * "big pipes" whose ring buffer is kmalloc'd at creation time (the
+ * caller picks the capacity, up to 64 KB). */
+#define PIPE_BIG_FIRST  4
+#define PIPE_BIG_MIN    2
+#define PIPE_BIG_MAX    65536
 
 /* exit codes with special meaning for WAIT */
 #define XHG_EXIT_SIGNALED (-2)      /* killed via KILL */
@@ -74,13 +80,41 @@ static int  scheduler_active = 0;
 static int  bg_mode          = 0;   /* shell parked in the poll loop */
 static u64  slice_ticks      = 0;
 
-/* pipe table: pipe 0 is the legacy global pipe and is always valid */
+/* pipe table: pipe 0 is the legacy global pipe and is always valid.
+ * V0.32: the ring buffer is behind a pointer — small pipes (0..3) point
+ * at static storage, big pipes (4..7) at a kmalloc'd block. `cap` is
+ * the buffer size in bytes; the usable capacity is cap-1 (one slot is
+ * sacrificed to tell full from empty, as before). */
 struct pipe {
     u8  used;
     u32 head, tail;
-    u8  buf[PIPE_CAP];
+    u32 cap;              /* buffer size; usable = cap - 1 */
+    u8 *buf;
 };
-static struct pipe pipes[PIPE_COUNT] = { { .used = 1 } };
+static u8 pipe_small_buf[PIPE_BIG_FIRST][PIPE_CAP];
+static struct pipe pipes[PIPE_COUNT] = {
+    { .used = 1, .cap = PIPE_CAP, .buf = pipe_small_buf[0] }
+};
+
+/* V0.32: fresh pipe table for every tasks/runbg run — big-pipe blocks
+ * from a previous run are freed, small pipes rebind their static buf. */
+static void pipes_reset(void)
+{
+    for (int i = 0; i < PIPE_COUNT; i++) {
+        if (i >= PIPE_BIG_FIRST && pipes[i].used && pipes[i].buf)
+            kfree(pipes[i].buf);
+        pipes[i].used = (i == 0);
+        pipes[i].head = 0;
+        pipes[i].tail = 0;
+        if (i < PIPE_BIG_FIRST) {
+            pipes[i].cap = PIPE_CAP;
+            pipes[i].buf = pipe_small_buf[i];
+        } else {
+            pipes[i].cap = 0;
+            pipes[i].buf = 0;
+        }
+    }
+}
 
 static int pipe_valid(i64 id)
 {
@@ -620,24 +654,51 @@ u64 task_brk(u64 req)
     return user_brk;
 }
 
-/* ---- pipes: 4-entry table, pipe 0 = legacy global pipe ---- */
+/* ---- pipes: 8-entry table, pipe 0 = legacy global pipe ---- */
 
-/* V0.11: allocate a pipe (ids 1..3). -1 when the table is full. */
+/* V0.11: allocate a small pipe (ids 1..3). -1 when the table is full. */
 i64 pipe_new(void)
 {
-    for (int i = 1; i < PIPE_COUNT; i++) {
+    for (int i = 1; i < PIPE_BIG_FIRST; i++) {
         if (!pipes[i].used) {
             pipes[i].used = 1;
             pipes[i].head = 0;
             pipes[i].tail = 0;
+            pipes[i].cap = PIPE_CAP;
+            pipes[i].buf = pipe_small_buf[i];
             return (i64)i;
         }
     }
     return -1;
 }
 
-/* V0.11: free a pipe (1..3 only) and wake its parked readers — they
- * retry the syscall and see -1 from the now-invalid id. */
+/* V0.32: allocate a big pipe (ids 4..7) with a kmalloc'd ring buffer.
+ * `cap_req` is the buffer size in bytes (usable = cap_req - 1); it is
+ * clamped to [PIPE_BIG_MIN, PIPE_BIG_MAX]. -1 on a bad size, a full
+ * table or heap exhaustion. */
+i64 pipe_big(i64 cap_req)
+{
+    if (cap_req < PIPE_BIG_MIN || cap_req > PIPE_BIG_MAX)
+        return -1;
+    for (int i = PIPE_BIG_FIRST; i < PIPE_COUNT; i++) {
+        if (pipes[i].used)
+            continue;
+        u8 *buf = kmalloc((u64)cap_req);
+        if (buf == 0)
+            return -1;                 /* heap exhausted */
+        pipes[i].used = 1;
+        pipes[i].head = 0;
+        pipes[i].tail = 0;
+        pipes[i].cap = (u32)cap_req;
+        pipes[i].buf = buf;
+        return (i64)i;
+    }
+    return -1;                         /* no free big slot */
+}
+
+/* V0.11: free a pipe (1..7 only) and wake its parked readers — they
+ * retry the syscall and see -1 from the now-invalid id. Big pipes
+ * also release their heap block (V0.32). */
 i64 pipe_del(i64 id)
 {
     if (id <= 0 || id >= PIPE_COUNT || !pipes[id].used)
@@ -645,6 +706,11 @@ i64 pipe_del(i64 id)
     pipes[id].used = 0;
     pipes[id].head = 0;
     pipes[id].tail = 0;
+    if (id >= PIPE_BIG_FIRST && pipes[id].buf) {
+        kfree(pipes[id].buf);
+        pipes[id].buf = 0;
+        pipes[id].cap = 0;
+    }
     for (int i = 0; i < TASK_MAX; i++)
         if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
             tasks[i].blocked_pipe = -1;
@@ -660,7 +726,7 @@ i64 pipe_put(i64 id, const u8 *buf, u64 len)
     struct pipe *p = &pipes[id];
     u64 n = 0;
     while (n < len) {
-        u32 next = (p->head + 1) % PIPE_CAP;
+        u32 next = (p->head + 1) % p->cap;
         if (next == p->tail)
             break;                            /* full */
         p->buf[p->head] = buf[n++];
@@ -684,7 +750,7 @@ i64 pipe_read_from(i64 id, u8 *buf, u64 len)
     u64 n = 0;
     while (n < len && p->tail != p->head) {
         buf[n++] = p->buf[p->tail];
-        p->tail = (p->tail + 1) % PIPE_CAP;
+        p->tail = (p->tail + 1) % p->cap;
     }
     if (n > 0)
         for (int i = 0; i < TASK_MAX; i++)
@@ -759,6 +825,7 @@ void tasks_start_argv(u64 entry, u64 rsp, u64 argc, u64 argv)
 {
     for (int i = 0; i < TASK_MAX; i++)          /* fresh table each run */
         clear_slot(i);
+    pipes_reset();                              /* V0.32: fresh pipes too */
     bg_mode = 0;
     task_launch_slot0(entry, rsp, argc, argv);
     scheduler_active = 1;
@@ -771,6 +838,7 @@ void tasks_start_bg_argv(u64 entry, u64 rsp, u64 argc, u64 argv)
 {
     for (int i = 0; i < TASK_MAX; i++)
         clear_slot(i);
+    pipes_reset();                              /* V0.32: fresh pipes too */
     bg_mode = 1;
     task_launch_slot0(entry, rsp, argc, argv);
     scheduler_active = 1;

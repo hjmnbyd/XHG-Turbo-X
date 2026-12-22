@@ -18,7 +18,7 @@ typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
 #define XHG_VERSION_MINOR 27
-#define XHG_VERSION_STRING "XHG Turbo X V0.31"
+#define XHG_VERSION_STRING "XHG Turbo X V0.32"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -67,7 +67,8 @@ typedef enum {
 #define XHG_SYS_FLSBUF  33          /* V0.26: ramfs list into buffer */
 #define XHG_SYS_DREAD   34          /* V0.27: disk sector read */
 #define XHG_SYS_DWRITE  35          /* V0.27: disk sector write */
-#define XHG_SYS_NR_MAX  XHG_SYS_DWRITE
+#define XHG_SYS_PIPE_BIG 36         /* V0.32: big pipe, kmalloc'd ring */
+#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_BIG
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -138,6 +139,7 @@ u64  task_brk(u64 req);                 /* user heap break in grow window */
 u64  pipe_write(const u8 *buf, u64 len);
 u64  pipe_read(u8 *buf, u64 len);
 i64  pipe_new(void);                    /* V0.11: allocate pipe 1..3 */
+i64  pipe_big(i64 cap_req);             /* V0.32: allocate pipe 4..7 */
 i64  pipe_put(i64 id, const u8 *buf, u64 len);   /* -1 on a bad id */
 i64  pipe_get(i64 id, u8 *buf, u64 len);         /* non-blocking; 0 = empty */
 i64  pipe_del(i64 id);                  /* free pipe 1..3, wake readers */
