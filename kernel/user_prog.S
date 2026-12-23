@@ -176,3 +176,8 @@ user_bigfile_start:
     .incbin "build/user/bigfile.elf"
 .globl user_bigfile_end
 user_bigfile_end:
+.globl user_dirs_start
+user_dirs_start:
+    .incbin "build/user/dirs.elf"
+.globl user_dirs_end
+user_dirs_end:

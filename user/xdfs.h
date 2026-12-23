@@ -1,14 +1,18 @@
-/* XHG Turbo X V0.33 — XDFS user-space library (header-only).
+/* XHG Turbo X V0.34 — XDFS user-space library (header-only).
  * The V0.28-V0.30 disk filesystem, lifted out of the demo into a
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
  *
- * Layout (XDFS v3 — indirect blocks):
- *   LBA 512  superblock: magic "XDFS" + u32 version (3)
+ * Layout (XDFS v4 — directories):
+ *   LBA 512  superblock: magic "XDFS" + u32 version (4)
  *   LBA 513  inode sector: 16 slots x 32 bytes
  *            {name[12]; u32 size; u32 start; u32 nsec; u8 used;
- *             u32 ind}   ind = indirect-block LBA, 0 if none
+ *             u32 ind; u8 type; u8 parent}
+ *            type = XDFS_T_FILE or XDFS_T_DIR; parent = parent
+ *            directory's slot (XDFS_ROOT for root entries).
  *   [640,2880) data area.
+ *   Directories occupy no data sectors: membership is derived from
+ *   the parent pointers alone, so the occupancy logic is unchanged.
  *   Small files (<= 64 sectors): one contiguous run, exactly like v2.
  *   Large files: a 64-sector contiguous direct run plus up to 256
  *   extra sectors allocated one by one; their LBAs are listed (u16
@@ -18,7 +22,9 @@
  *   runs live in the inodes, and every indirect sector is reachable
  *   through its file's ind pointer — no extra on-disk metadata.
  *   Delete clears the used bit; all of the file's sectors (direct,
- *   indirect block, scattered) are reusable at once.
+ *   indirect block, scattered) are reusable at once. Directories are
+ *   addressed by slash-separated paths; deleting a non-empty
+ *   directory is refused with XDFS_E_NOTEMPTY.
  *
  * Every call returns XDFS_OK (0) or a negative XDFS_E_* code; nothing
  * in the library exits or aborts — that is the caller's job.
@@ -45,6 +51,7 @@ typedef long i64;
 #define XDFS_E_MISSING (-6)  /* name not found */
 #define XDFS_E_RANGE  (-7)   /* read buffer too small */
 #define XDFS_E_BADDATA (-8)  /* size or content mismatch */
+#define XDFS_E_NOTEMPTY (-9) /* delete: directory still has entries */
 
 #define SB_LBA      512
 #define INO_LBA     513
@@ -62,6 +69,11 @@ typedef long i64;
 #define NSEC_OFF  20
 #define USED_OFF  24
 #define IND_OFF   25             /* u32: indirect block LBA, 0 = none */
+#define TYPE_OFF  29             /* u8: XDFS_T_FILE or XDFS_T_DIR */
+#define PARENT_OFF 30            /* u8: parent dir slot, XDFS_ROOT = root */
+#define XDFS_T_FILE 0
+#define XDFS_T_DIR  1
+#define XDFS_ROOT   0xFF         /* on-disk parent value for root entries */
 
 #define XDFS_API static __attribute__((unused))
 
@@ -154,21 +166,93 @@ static void xname_cpy(u8 *slot, const char *name)
         slot[NAME_OFF + i] = 0;
 }
 
-/* fetch one inode by name; returns slot index or -1 if absent */
-static int xino_get(const char *name, u32 *size, u32 *start, u32 *nsec)
+/* fetch one inode by name under a parent dir; returns slot index,
+ * -1 if absent, -2 on I/O error. parent -1 means the root. */
+static int xino_find(const char *name, int parent, u32 *size, u32 *start,
+                     u32 *nsec, u32 *ind, u8 *type)
 {
     if (xrd(INO_LBA) != XDFS_OK)
-        return -1;
+        return -2;
+    u8 want = parent < 0 ? (u8)XDFS_ROOT : (u8)parent;
     for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
         u8 *p = xdfs_sec + i * INO_SZ;
-        if (p[USED_OFF] && xname_eq(p, name)) {
+        if (p[USED_OFF] && p[PARENT_OFF] == want && xname_eq(p, name)) {
             if (size)  *size  = xrd32(p + SIZE_OFF);
             if (start) *start = xrd32(p + START_OFF);
             if (nsec)  *nsec  = xrd32(p + NSEC_OFF);
+            if (ind)   *ind   = xrd32(p + IND_OFF);
+            if (type)  *type  = p[TYPE_OFF];
             return (int)i;
         }
     }
     return -1;
+}
+
+/* extract the first path component; length or -1 if over 12 chars */
+static int xcomp(const char *path, char *out)
+{
+    u32 n = 0;
+    while (path[n] && path[n] != '/') {
+        if (n >= 12)
+            return -1;
+        out[n] = path[n];
+        n++;
+    }
+    out[n] = 0;
+    return (int)n;
+}
+
+/* split a path into its parent directory slot (-1 = root) and the
+ * final component. E_MISSING if an intermediate component is absent
+ * or not a directory, E_RANGE if a component exceeds 12 chars. */
+static int xsplit(const char *path, int *dir, char *name_out)
+{
+    int cur = -1;
+    const char *p = path;
+    char comp[13];
+    for (;;) {
+        int n = xcomp(p, comp);
+        if (n < 0)
+            return XDFS_E_RANGE;
+        p += n;
+        if (*p == 0) {                /* last component */
+            if (n == 0)
+                return XDFS_E_MISSING;
+            *dir = cur;
+            for (int i = 0; i <= n; i++)
+                name_out[i] = comp[i];
+            return XDFS_OK;
+        }
+        p++;                          /* skip '/' */
+        if (n == 0)
+            return XDFS_E_MISSING;    /* empty component ('//') */
+        int s = xino_find(comp, cur, 0, 0, 0, 0, 0);
+        if (s == -2)
+            return XDFS_E_IO;
+        if (s < 0)
+            return XDFS_E_MISSING;
+        if (xdfs_sec[s * INO_SZ + TYPE_OFF] != XDFS_T_DIR)
+            return XDFS_E_MISSING;    /* file used as a directory */
+        cur = s;
+    }
+}
+
+/* resolve a whole path to its inode; returns slot index (>= 0) with
+ * optional attributes, or a negative XDFS_E_* code */
+static int xlookup(const char *path, u32 *size, u32 *start,
+                   u32 *nsec, u32 *ind, u8 *type)
+{
+    int dir;
+    char name[13];
+    int r = xsplit(path, &dir, name);
+    if (r != XDFS_OK)
+        return r;
+    int s = xino_find(name, dir, size, start, nsec, ind, type);
+    if (s == -2)
+        return XDFS_E_IO;
+    if (s < 0)
+        return XDFS_E_MISSING;
+    return s;
 }
 
 /* 1 = no (or incompatible) filesystem on disk, 0 = usable, <0 = I/O */
@@ -178,7 +262,7 @@ XDFS_API int xdfs_probe(void)
         return XDFS_E_IO;
     return (xdfs_sec[0] == 'X' && xdfs_sec[1] == 'D' &&
             xdfs_sec[2] == 'F' && xdfs_sec[3] == 'S' &&
-            xrd32(xdfs_sec + 4) == 3) ? 0 : 1;
+            xrd32(xdfs_sec + 4) == 4) ? 0 : 1;
 }
 
 XDFS_API int xdfs_format(void)
@@ -188,7 +272,7 @@ XDFS_API int xdfs_format(void)
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     xdfs_sec[0] = 'X'; xdfs_sec[1] = 'D'; xdfs_sec[2] = 'F'; xdfs_sec[3] = 'S';
-    xwr32(xdfs_sec + 4, 3);          /* version 3 */
+    xwr32(xdfs_sec + 4, 4);          /* version 4 */
     return xwr(SB_LBA);
 }
 
@@ -273,11 +357,16 @@ static int xalloc_one(u32 *out)
     return XDFS_E_NOSPACE;
 }
 
-XDFS_API int xdfs_create(const char *name, const u8 *data, u32 len)
+XDFS_API int xdfs_create(const char *path, const u8 *data, u32 len)
 {
     if (len > XDFS_FILE_MAX)
         return XDFS_E_TOOBIG;
-    if (xino_get(name, 0, 0, 0) >= 0)
+    int dir;
+    char name[13];
+    int xs = xsplit(path, &dir, name);
+    if (xs != XDFS_OK)
+        return xs;
+    if (xino_find(name, dir, 0, 0, 0, 0, 0) >= 0)
         return XDFS_E_EXISTS;
     u32 total = (len + 511) / 512;
     u32 dsec = total > XDFS_MAX_SECTORS ? XDFS_MAX_SECTORS : total;
@@ -358,43 +447,80 @@ XDFS_API int xdfs_create(const char *name, const u8 *data, u32 len)
     xwr32(p + NSEC_OFF, dsec);
     xwr32(p + IND_OFF, ind_lba);
     p[USED_OFF] = 1;
+    p[TYPE_OFF] = XDFS_T_FILE;
+    p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
 
-XDFS_API int xdfs_delete(const char *name)
+/* create a directory. Directories take no data sectors — only an
+ * inode with type = DIR and a parent pointer. */
+XDFS_API int xdfs_mkdir(const char *path)
 {
-    int slot = xino_get(name, 0, 0, 0);
+    int dir;
+    char name[13];
+    int r = xsplit(path, &dir, name);
+    if (r != XDFS_OK)
+        return r;
+    if (xino_find(name, dir, 0, 0, 0, 0, 0) >= 0)
+        return XDFS_E_EXISTS;
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    int slot = -1;
+    for (u32 i = 0; i < XDFS_MAX_FILES; i++)
+        if (!xdfs_sec[i * INO_SZ + USED_OFF]) {
+            slot = (int)i;
+            break;
+        }
+    if (slot < 0)
+        return XDFS_E_NOSLOT;
+    u8 *p = xdfs_sec + slot * INO_SZ;
+    xname_cpy(p, name);
+    xwr32(p + SIZE_OFF, 0);
+    xwr32(p + START_OFF, 0);
+    xwr32(p + NSEC_OFF, 0);
+    xwr32(p + IND_OFF, 0);
+    p[USED_OFF] = 1;
+    p[TYPE_OFF] = XDFS_T_DIR;
+    p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
+    if (xwr(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    return XDFS_OK;
+}
+
+XDFS_API int xdfs_delete(const char *path)
+{
+    u8 type;
+    int slot = xlookup(path, 0, 0, 0, 0, &type);
     if (slot < 0)
         return XDFS_E_MISSING;
+    if (type == XDFS_T_DIR) {
+        /* refuse to remove a directory that still has entries */
+        if (xrd(INO_LBA) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
+            u8 *p = xdfs_sec + i * INO_SZ;
+            if (p[USED_OFF] && p[PARENT_OFF] == (u8)slot)
+                return XDFS_E_NOTEMPTY;
+        }
+    }
     if (xrd(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     xdfs_sec[slot * INO_SZ + USED_OFF] = 0;
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
-    if (xino_get(name, 0, 0, 0) >= 0)
+    if (xlookup(path, 0, 0, 0, 0, 0) >= 0)
         return XDFS_E_BADDATA;      /* still visible after delete */
     return XDFS_OK;
 }
 
 /* full stat: size plus direct run (start/nsec) and indirect LBA */
-XDFS_API int xdfs_stat2(const char *name, u32 *size, u32 *start,
+XDFS_API int xdfs_stat2(const char *path, u32 *size, u32 *start,
                         u32 *nsec, u32 *ind)
 {
-    if (xrd(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-        u8 *p = xdfs_sec + i * INO_SZ;
-        if (p[USED_OFF] && xname_eq(p, name)) {
-            if (size)  *size  = xrd32(p + SIZE_OFF);
-            if (start) *start = xrd32(p + START_OFF);
-            if (nsec)  *nsec  = xrd32(p + NSEC_OFF);
-            if (ind)   *ind   = xrd32(p + IND_OFF);
-            return XDFS_OK;
-        }
-    }
-    return XDFS_E_MISSING;
+    int r = xlookup(path, size, start, nsec, ind, 0);
+    return r >= 0 ? XDFS_OK : r;
 }
 
 /* size (and optionally start/nsec) of a file, XDFS_E_MISSING if absent */
@@ -473,11 +599,14 @@ XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
 }
 
 /* create if absent, verify if present — reboot-aware convenience */
-XDFS_API int xdfs_ensure(const char *name, const u8 *data, u32 len)
+XDFS_API int xdfs_ensure(const char *path, const u8 *data, u32 len)
 {
-    if (xino_get(name, 0, 0, 0) >= 0)
-        return xdfs_verify(name, data, len);
-    return xdfs_create(name, data, len);
+    int r = xlookup(path, 0, 0, 0, 0, 0);
+    if (r >= 0)
+        return xdfs_verify(path, data, len);
+    if (r == XDFS_E_MISSING)
+        return xdfs_create(path, data, len);
+    return r;
 }
 
 /* deterministic pattern: pure function of the name */
@@ -490,23 +619,45 @@ XDFS_API void xdfs_fill_pattern(const char *name, u8 *buf, u32 len)
         buf[k] = (u8)(k * 13 + h);
 }
 
-XDFS_API int xdfs_list(void)
+/* list one directory's children: parent = XDFS_ROOT for the root,
+ * else the directory's slot. Directory names get a trailing '/'. */
+static int xlist_dir(u8 parent)
 {
     if (xrd(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     put_str("[xdfs] directory:");
     for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
         u8 *p = xdfs_sec + i * INO_SZ;
-        if (!p[USED_OFF])
+        if (!p[USED_OFF] || p[PARENT_OFF] != parent)
             continue;
         put_str(" ");
         put_str((const char *)(p + NAME_OFF));
+        if (p[TYPE_OFF] == XDFS_T_DIR)
+            put_str("/");
         put_str("(");
         put_num(xrd32(p + SIZE_OFF));
         put_str("B)");
     }
     put_str("\n");
     return XDFS_OK;
+}
+
+/* list the root directory */
+XDFS_API int xdfs_list(void)
+{
+    return xlist_dir((u8)XDFS_ROOT);
+}
+
+/* list the directory at path; XDFS_E_MISSING if it is absent or a file */
+XDFS_API int xdfs_list_at(const char *path)
+{
+    u8 type;
+    int d = xlookup(path, 0, 0, 0, 0, &type);
+    if (d < 0)
+        return d;
+    if (type != XDFS_T_DIR)
+        return XDFS_E_MISSING;
+    return xlist_dir((u8)d);
 }
 
 #endif /* XDFS_H */
