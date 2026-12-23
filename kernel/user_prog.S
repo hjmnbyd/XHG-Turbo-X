@@ -181,3 +181,8 @@ user_dirs_start:
     .incbin "build/user/dirs.elf"
 .globl user_dirs_end
 user_dirs_end:
+.globl user_rename_start
+user_rename_start:
+    .incbin "build/user/rename.elf"
+.globl user_rename_end
+user_rename_end:

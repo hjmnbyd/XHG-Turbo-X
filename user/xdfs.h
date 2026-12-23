@@ -52,6 +52,7 @@ typedef long i64;
 #define XDFS_E_RANGE  (-7)   /* read buffer too small */
 #define XDFS_E_BADDATA (-8)  /* size or content mismatch */
 #define XDFS_E_NOTEMPTY (-9) /* delete: directory still has entries */
+#define XDFS_E_CYCLE (-10)   /* rename: directory moved into itself */
 
 #define SB_LBA      512
 #define INO_LBA     513
@@ -512,6 +513,47 @@ XDFS_API int xdfs_delete(const char *path)
         return XDFS_E_IO;
     if (xlookup(path, 0, 0, 0, 0, 0) >= 0)
         return XDFS_E_BADDATA;      /* still visible after delete */
+    return XDFS_OK;
+}
+
+/* rename and/or move an entry. The new parent must exist and be a
+ * directory, the new name must be free, and moving a directory into
+ * its own subtree is refused with XDFS_E_CYCLE (the parent chain of
+ * the destination must never pass through the moved directory).
+ * Renaming a directory needs no child fixup: children point at the
+ * slot, not the name. */
+XDFS_API int xdfs_rename(const char *oldpath, const char *newpath)
+{
+    u8 type;
+    int slot = xlookup(oldpath, 0, 0, 0, 0, &type);
+    if (slot < 0)
+        return XDFS_E_MISSING;
+    int dir;
+    char name[13];
+    int r = xsplit(newpath, &dir, name);
+    if (r != XDFS_OK)
+        return r;
+    if (xino_find(name, dir, 0, 0, 0, 0, 0) >= 0)
+        return XDFS_E_EXISTS;
+    if (type == XDFS_T_DIR && dir >= 0) {
+        int cur = dir;
+        for (;;) {
+            if (cur == slot)
+                return XDFS_E_CYCLE;
+            if (xrd(INO_LBA) != XDFS_OK)
+                return XDFS_E_IO;
+            cur = xdfs_sec[cur * INO_SZ + PARENT_OFF];
+            if (cur == (u8)XDFS_ROOT || cur < 0)
+                break;
+        }
+    }
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    u8 *p = xdfs_sec + slot * INO_SZ;
+    xname_cpy(p, name);
+    p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
+    if (xwr(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
     return XDFS_OK;
 }
 
