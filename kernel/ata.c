@@ -92,6 +92,11 @@ i64 ata_write_sector(u32 lba, const u8 *buf)
     if (ata_wait_drq() != 0)
         return -1;
     outsw_rep(ATA_DATA, buf, 256);
+    /* the device raises BSY while it finishes the write — wait for it
+     * before issuing FLUSH, or the command lands while BSY and the
+     * next transfer sees ERR (bit back-to-back writes) */
+    if (ata_wait_not_busy() != 0)
+        return -1;
     outb(ATA_STATUS, ATA_CMD_FLUSH);
     if (ata_wait_not_busy() != 0)
         return -1;

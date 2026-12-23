@@ -1,16 +1,24 @@
-/* XHG Turbo X V0.31 — XDFS user-space library (header-only).
+/* XHG Turbo X V0.33 — XDFS user-space library (header-only).
  * The V0.28-V0.30 disk filesystem, lifted out of the demo into a
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
  *
- * Layout (XDFS v2):
- *   LBA 512  superblock: magic "XDFS" + u32 version (2)
+ * Layout (XDFS v3 — indirect blocks):
+ *   LBA 512  superblock: magic "XDFS" + u32 version (3)
  *   LBA 513  inode sector: 16 slots x 32 bytes
- *            {name[12]; u32 size; u32 start; u32 nsec; u8 used}
- *   [640,2880) data area: a file owns ceil(size/512) consecutive
- *   sectors, allocated first-fit from the occupancy implied by the
- *   inode table itself — no extra metadata on disk. Delete clears the
- *   used bit; the space is reusable at once. Max file 64 sectors.
+ *            {name[12]; u32 size; u32 start; u32 nsec; u8 used;
+ *             u32 ind}   ind = indirect-block LBA, 0 if none
+ *   [640,2880) data area.
+ *   Small files (<= 64 sectors): one contiguous run, exactly like v2.
+ *   Large files: a 64-sector contiguous direct run plus up to 256
+ *   extra sectors allocated one by one; their LBAs are listed (u16
+ *   each, 0-terminated) in the file's indirect block. Max file
+ *   64 + 256 = 320 sectors = 160 KB.
+ *   Occupancy is still derived from the inode table alone: direct
+ *   runs live in the inodes, and every indirect sector is reachable
+ *   through its file's ind pointer — no extra on-disk metadata.
+ *   Delete clears the used bit; all of the file's sectors (direct,
+ *   indirect block, scattered) are reusable at once.
  *
  * Every call returns XDFS_OK (0) or a negative XDFS_E_* code; nothing
  * in the library exits or aborts — that is the caller's job.
@@ -30,8 +38,8 @@ typedef long i64;
 
 #define XDFS_OK         0
 #define XDFS_E_IO     (-1)   /* block device read/write failed */
-#define XDFS_E_TOOBIG (-2)   /* over the 32 KB cap */
-#define XDFS_E_NOSPACE (-3)  /* no contiguous run of free sectors */
+#define XDFS_E_TOOBIG (-2)   /* over the 160 KB cap */
+#define XDFS_E_NOSPACE (-3)  /* no free sectors left for the file */
 #define XDFS_E_NOSLOT (-4)   /* inode table full */
 #define XDFS_E_EXISTS (-5)   /* create: name already present */
 #define XDFS_E_MISSING (-6)  /* name not found */
@@ -43,8 +51,9 @@ typedef long i64;
 #define DATA0       640
 #define DATA_END    2880
 #define XDFS_MAX_FILES   16
-#define XDFS_MAX_SECTORS 64
-#define XDFS_FILE_MAX    (XDFS_MAX_SECTORS * 512)
+#define XDFS_MAX_SECTORS 64      /* direct run cap */
+#define XDFS_IND_MAX     256     /* scattered sectors per indirect block */
+#define XDFS_FILE_MAX    ((XDFS_MAX_SECTORS + XDFS_IND_MAX) * 512)
 
 #define INO_SZ    32
 #define NAME_OFF  0
@@ -52,6 +61,7 @@ typedef long i64;
 #define START_OFF 16
 #define NSEC_OFF  20
 #define USED_OFF  24
+#define IND_OFF   25             /* u32: indirect block LBA, 0 = none */
 
 #define XDFS_API static __attribute__((unused))
 
@@ -89,6 +99,13 @@ XDFS_API void put_num(u64 v)
 }
 
 static u8 xdfs_sec[512];
+static u8 xdfs_ind[512];
+
+/* occupancy bitmap over [0, DATA_END), rebuilt from the inode table */
+#define OCC_BYTES ((DATA_END + 7) / 8)
+static u8 xdfs_occ[OCC_BYTES];
+/* scattered LBA stash used while creating one large file */
+static u32 xdfs_scat[XDFS_IND_MAX];
 
 XDFS_API int xrd(u32 lba)
 {
@@ -130,8 +147,11 @@ static int xname_eq(const u8 *slot, const char *name)
 
 static void xname_cpy(u8 *slot, const char *name)
 {
-    for (u32 i = 0; i < 12; i++)
-        slot[NAME_OFF + i] = (u8)(name[i] ? name[i] : 0);
+    u32 i = 0;
+    for (; i < 12 && name[i]; i++)
+        slot[NAME_OFF + i] = (u8)name[i];
+    for (; i < 12; i++)
+        slot[NAME_OFF + i] = 0;
 }
 
 /* fetch one inode by name; returns slot index or -1 if absent */
@@ -158,7 +178,7 @@ XDFS_API int xdfs_probe(void)
         return XDFS_E_IO;
     return (xdfs_sec[0] == 'X' && xdfs_sec[1] == 'D' &&
             xdfs_sec[2] == 'F' && xdfs_sec[3] == 'S' &&
-            xrd32(xdfs_sec + 4) == 2) ? 0 : 1;
+            xrd32(xdfs_sec + 4) == 3) ? 0 : 1;
 }
 
 XDFS_API int xdfs_format(void)
@@ -168,37 +188,87 @@ XDFS_API int xdfs_format(void)
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     xdfs_sec[0] = 'X'; xdfs_sec[1] = 'D'; xdfs_sec[2] = 'F'; xdfs_sec[3] = 'S';
-    xwr32(xdfs_sec + 4, 2);          /* version 2 */
+    xwr32(xdfs_sec + 4, 3);          /* version 3 */
     return xwr(SB_LBA);
 }
 
-/* first-fit contiguous run of nsec free sectors, derived purely from
- * the inode table: walk from DATA0, jump past any overlapping file */
+/* --- occupancy bitmap ----------------------------------------------- */
+
+static void occ_set(u32 lba)
+{
+    xdfs_occ[lba >> 3] |= (u8)(1u << (lba & 7));
+}
+
+static int occ_get(u32 lba)
+{
+    return (xdfs_occ[lba >> 3] >> (lba & 7)) & 1;
+}
+
+/* rebuild the bitmap from the committed inode table: direct runs,
+ * plus every indirect block and its scattered sectors */
+static int xocc_build(void)
+{
+    u32 st[XDFS_MAX_FILES], ns[XDFS_MAX_FILES], in[XDFS_MAX_FILES];
+    u8  used[XDFS_MAX_FILES];
+
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
+        u8 *p = xdfs_sec + i * INO_SZ;
+        used[i] = p[USED_OFF];
+        st[i] = xrd32(p + START_OFF);
+        ns[i] = xrd32(p + NSEC_OFF);
+        in[i] = xrd32(p + IND_OFF);
+    }
+    for (u32 k = 0; k < OCC_BYTES; k++)
+        xdfs_occ[k] = 0;
+    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
+        if (!used[i])
+            continue;
+        for (u32 b = 0; b < ns[i]; b++)
+            occ_set(st[i] + b);
+        if (in[i]) {
+            occ_set(in[i]);
+            if (xrd(in[i]) != XDFS_OK)
+                return XDFS_E_IO;
+            for (u32 k = 0; k < XDFS_IND_MAX; k++) {
+                u32 lba = (u32)xdfs_sec[k * 2] |
+                          ((u32)xdfs_sec[k * 2 + 1] << 8);
+                if (!lba)
+                    break;
+                occ_set(lba);
+            }
+        }
+    }
+    return XDFS_OK;
+}
+
+/* first-fit contiguous run of nsec free sectors on the bitmap */
 static int xfind_run(u32 nsec, u32 *out)
 {
     u32 lba = DATA0;
     while (lba + nsec <= DATA_END) {
-        u32 next = lba + nsec;
-        int clash = 0;
-        if (xrd(INO_LBA) != XDFS_OK)
-            return XDFS_E_IO;
-        for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-            u8 *p = xdfs_sec + i * INO_SZ;
-            if (!p[USED_OFF])
-                continue;
-            u32 s = xrd32(p + START_OFF);
-            u32 n = xrd32(p + NSEC_OFF);
-            if (lba < s + n && s < lba + nsec) {
-                clash = 1;
-                if (s + n > next)
-                    next = s + n;
-            }
-        }
-        if (!clash) {
+        u32 b = 0;
+        while (b < nsec && !occ_get(lba + b))
+            b++;
+        if (b == nsec) {
             *out = lba;
             return XDFS_OK;
         }
-        lba = next;
+        lba += b + 1;
+    }
+    return XDFS_E_NOSPACE;
+}
+
+/* take one free sector for the scattered tail (marks the bitmap) */
+static int xalloc_one(u32 *out)
+{
+    for (u32 lba = DATA0; lba < DATA_END; lba++) {
+        if (!occ_get(lba)) {
+            occ_set(lba);
+            *out = lba;
+            return XDFS_OK;
+        }
     }
     return XDFS_E_NOSPACE;
 }
@@ -209,11 +279,34 @@ XDFS_API int xdfs_create(const char *name, const u8 *data, u32 len)
         return XDFS_E_TOOBIG;
     if (xino_get(name, 0, 0, 0) >= 0)
         return XDFS_E_EXISTS;
-    u32 nsec = (len + 511) / 512;
-    u32 start;
-    int r = xfind_run(nsec, &start);
+    u32 total = (len + 511) / 512;
+    u32 dsec = total > XDFS_MAX_SECTORS ? XDFS_MAX_SECTORS : total;
+    u32 nind = total - dsec;        /* scattered tail sectors */
+    if (nind > XDFS_IND_MAX)
+        return XDFS_E_TOOBIG;
+    int has_ind = nind > 0;
+
+    int r = xocc_build();
     if (r != XDFS_OK)
         return r;
+    u32 start;
+    r = xfind_run(dsec, &start);
+    if (r != XDFS_OK)
+        return r;
+    for (u32 b = 0; b < dsec; b++)
+        occ_set(start + b);
+    u32 ind_lba = 0;
+    if (has_ind) {
+        r = xalloc_one(&ind_lba);
+        if (r != XDFS_OK)
+            return r;
+        for (u32 k = 0; k < nind; k++) {
+            r = xalloc_one(&xdfs_scat[k]);
+            if (r != XDFS_OK)
+                return r;
+        }
+    }
+
     int slot = -1;
     if (xrd(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
@@ -224,7 +317,9 @@ XDFS_API int xdfs_create(const char *name, const u8 *data, u32 len)
         }
     if (slot < 0)
         return XDFS_E_NOSLOT;
-    for (u32 b = 0; b < nsec; b++) {
+
+    /* direct run */
+    for (u32 b = 0; b < dsec; b++) {
         for (u32 k = 0; k < 512; k++) {
             u32 off = b * 512 + k;
             xdfs_sec[k] = off < len ? data[off] : 0;
@@ -232,14 +327,36 @@ XDFS_API int xdfs_create(const char *name, const u8 *data, u32 len)
         if (xwr(start + b) != XDFS_OK)
             return XDFS_E_IO;
     }
-    /* inode write */
+    /* scattered tail + indirect block */
+    if (has_ind) {
+        for (u32 k = 0; k < nind; k++) {
+            u32 b = dsec + k;
+            for (u32 q = 0; q < 512; q++) {
+                u32 off = b * 512 + q;
+                xdfs_sec[q] = off < len ? data[off] : 0;
+            }
+            if (xwr(xdfs_scat[k]) != XDFS_OK)
+                return XDFS_E_IO;
+        }
+        for (u32 k = 0; k < XDFS_IND_MAX; k++) {
+            u32 lba = k < nind ? xdfs_scat[k] : 0;
+            xdfs_ind[k * 2]     = (u8)lba;
+            xdfs_ind[k * 2 + 1] = (u8)(lba >> 8);
+        }
+        for (u32 k = 0; k < 512; k++)
+            xdfs_sec[k] = xdfs_ind[k];
+        if (xwr(ind_lba) != XDFS_OK)
+            return XDFS_E_IO;
+    }
+    /* inode write — the commit point */
     if (xrd(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     u8 *p = xdfs_sec + slot * INO_SZ;
     xname_cpy(p, name);
     xwr32(p + SIZE_OFF, len);
     xwr32(p + START_OFF, start);
-    xwr32(p + NSEC_OFF, nsec);
+    xwr32(p + NSEC_OFF, dsec);
+    xwr32(p + IND_OFF, ind_lba);
     p[USED_OFF] = 1;
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
@@ -261,25 +378,63 @@ XDFS_API int xdfs_delete(const char *name)
     return XDFS_OK;
 }
 
+/* full stat: size plus direct run (start/nsec) and indirect LBA */
+XDFS_API int xdfs_stat2(const char *name, u32 *size, u32 *start,
+                        u32 *nsec, u32 *ind)
+{
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
+        u8 *p = xdfs_sec + i * INO_SZ;
+        if (p[USED_OFF] && xname_eq(p, name)) {
+            if (size)  *size  = xrd32(p + SIZE_OFF);
+            if (start) *start = xrd32(p + START_OFF);
+            if (nsec)  *nsec  = xrd32(p + NSEC_OFF);
+            if (ind)   *ind   = xrd32(p + IND_OFF);
+            return XDFS_OK;
+        }
+    }
+    return XDFS_E_MISSING;
+}
+
 /* size (and optionally start/nsec) of a file, XDFS_E_MISSING if absent */
 XDFS_API int xdfs_stat(const char *name, u32 *size, u32 *start, u32 *nsec)
 {
-    if (xino_get(name, size, start, nsec) < 0)
-        return XDFS_E_MISSING;
+    return xdfs_stat2(name, size, start, nsec, 0);
+}
+
+/* logical sector b of a file: direct run first, then the indirect list */
+static int xsec_lba(u32 b, u32 start, u32 nsec, u32 ind, u32 *lba)
+{
+    if (b < nsec) {
+        *lba = start + b;
+        return XDFS_OK;
+    }
+    if (!ind)
+        return XDFS_E_BADDATA;
+    if (xrd(ind) != XDFS_OK)
+        return XDFS_E_IO;
+    u32 k = b - nsec;
+    *lba = (u32)xdfs_sec[k * 2] | ((u32)xdfs_sec[k * 2 + 1] << 8);
     return XDFS_OK;
 }
 
 /* read the whole file into buf (max bytes); returns file size */
 XDFS_API int xdfs_read(const char *name, u8 *buf, u32 max)
 {
-    u32 size, start, nsec;
-    int r = xdfs_stat(name, &size, &start, &nsec);
+    u32 size, start, nsec, ind;
+    int r = xdfs_stat2(name, &size, &start, &nsec, &ind);
     if (r != XDFS_OK)
         return r;
     if (size > max)
         return XDFS_E_RANGE;
-    for (u32 b = 0; b < nsec; b++) {
-        if (xrd(start + b) != XDFS_OK)
+    u32 total = (size + 511) / 512;
+    for (u32 b = 0; b < total; b++) {
+        u32 lba;
+        r = xsec_lba(b, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (xrd(lba) != XDFS_OK)
             return XDFS_E_IO;
         for (u32 k = 0; k < 512; k++) {
             u32 off = b * 512 + k;
@@ -293,14 +448,22 @@ XDFS_API int xdfs_read(const char *name, u8 *buf, u32 max)
 /* byte-for-byte compare against the caller's expected content */
 XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
 {
-    u32 size, start, nsec;
-    int r = xdfs_stat(name, &size, &start, &nsec);
+    u32 size, start, nsec, ind;
+    int r = xdfs_stat2(name, &size, &start, &nsec, &ind);
     if (r != XDFS_OK)
         return r;
-    if (size != len || nsec != (len + 511) / 512)
+    if (size != len)
         return XDFS_E_BADDATA;
-    for (u32 b = 0; b < nsec; b++) {
-        if (xrd(start + b) != XDFS_OK)
+    u32 total = (len + 511) / 512;
+    u32 dsec = total > XDFS_MAX_SECTORS ? XDFS_MAX_SECTORS : total;
+    if (nsec != dsec || (total > dsec && !ind))
+        return XDFS_E_BADDATA;
+    for (u32 b = 0; b < total; b++) {
+        u32 lba;
+        r = xsec_lba(b, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (xrd(lba) != XDFS_OK)
             return XDFS_E_IO;
         for (u32 k = 0; k < 512 && b * 512 + k < len; k++)
             if (data[b * 512 + k] != xdfs_sec[k])

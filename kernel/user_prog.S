@@ -170,3 +170,9 @@ user_bigpipe_start:
     .incbin "build/user/bigpipe.elf"
 .globl user_bigpipe_end
 user_bigpipe_end:
+
+.globl user_bigfile_start
+user_bigfile_start:
+    .incbin "build/user/bigfile.elf"
+.globl user_bigfile_end
+user_bigfile_end:
