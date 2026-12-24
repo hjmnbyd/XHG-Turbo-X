@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.34 — XDFS user-space library (header-only).
+/* XHG Turbo X V0.36 — XDFS user-space library (header-only).
  * The V0.28-V0.30 disk filesystem, lifted out of the demo into a
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
@@ -637,6 +637,148 @@ XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
             if (data[b * 512 + k] != xdfs_sec[k])
                 return XDFS_E_BADDATA;
     }
+    return XDFS_OK;
+}
+
+/* append len bytes to the end of an existing file. Bytes that fit in
+ * the tail of the last partial sector are patched in place; whole new
+ * sectors extend the direct run while it stays within 64 sectors and
+ * the run is actually free (never once a scattered tail exists — its
+ * indices are relative to the direct run), otherwise they join the
+ * scattered list, allocating the indirect block on first use. The
+ * inode size update is the commit point: data and indirect blocks
+ * hit the disk first, so a failed append leaves the file at its old
+ * size and the patched tail bytes stay invisible. */
+XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
+{
+    u32 size, start, nsec, ind;
+    u8 type;
+    int slot = xlookup(path, &size, &start, &nsec, &ind, &type);
+    if (slot < 0)
+        return slot;
+    if (type != XDFS_T_FILE)
+        return XDFS_E_MISSING;
+    if (len == 0)
+        return XDFS_OK;
+    if (size + len > XDFS_FILE_MAX)
+        return XDFS_E_TOOBIG;
+
+    u32 cur_total = (size + 511) / 512;
+    u32 tail_off = size & 511u;
+    u32 patch = 0;
+    if (tail_off)
+        patch = len < 512 - tail_off ? len : 512 - tail_off;
+    u32 add = len - patch;
+    u32 new_total = cur_total + (add + 511) / 512;
+
+    int r = xocc_build();
+    if (r != XDFS_OK)
+        return r;
+
+    /* patch the tail of the last partial sector */
+    if (patch) {
+        u32 lba;
+        r = xsec_lba(cur_total - 1, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (xrd(lba) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 k = 0; k < patch; k++)
+            xdfs_sec[tail_off + k] = data[k];
+        if (xwr(lba) != XDFS_OK)
+            return XDFS_E_IO;
+    }
+
+    /* plan the new whole sectors: extend the direct run only while
+     * the file has no scattered tail and the run is free */
+    u32 n_new = new_total - cur_total;
+    u32 ext = 0;
+    if (ind == 0 && new_total > nsec) {
+        u32 want = new_total <= XDFS_MAX_SECTORS
+            ? new_total - nsec : XDFS_MAX_SECTORS - nsec;
+        if (want > n_new)
+            want = n_new;
+        if (want > 0) {
+            u32 free_run = 1;
+            for (u32 b = nsec; b < nsec + want; b++)
+                if (occ_get(start + b)) { free_run = 0; break; }
+            if (free_run) {
+                ext = want;
+                /* reserve the run in the bitmap at once, so the
+                 * indirect block and the scattered allocations below
+                 * can never land inside the extension */
+                for (u32 b = nsec; b < nsec + ext; b++)
+                    occ_set(start + b);
+            }
+        }
+    }
+    u32 n_scat = n_new - ext;
+    if (n_scat > 0) {
+        u32 have = ind ? cur_total - nsec : 0;
+        if (have + n_scat > XDFS_IND_MAX)
+            return XDFS_E_TOOBIG;
+    }
+
+    /* stage the indirect block: read the existing one or start clean */
+    u32 ind_lba_new = 0;
+    if (n_scat > 0) {
+        if (ind) {
+            if (xrd(ind) != XDFS_OK)
+                return XDFS_E_IO;
+            for (u32 k = 0; k < 512; k++)
+                xdfs_ind[k] = xdfs_sec[k];
+        } else {
+            r = xalloc_one(&ind_lba_new);
+            if (r != XDFS_OK)
+                return r;
+            for (u32 k = 0; k < 512; k++)
+                xdfs_ind[k] = 0;
+        }
+    }
+
+    /* allocate and write the new whole sectors */
+    u32 scat_base = ind ? cur_total - nsec : 0;
+    for (u32 j = 0; j < n_new; j++) {
+        u32 b = cur_total + j;
+        u32 lba;
+        if (j < ext) {
+            lba = start + b;
+            occ_set(lba);
+        } else {
+            r = xalloc_one(&lba);
+            if (r != XDFS_OK)
+                return r;
+            u32 k = scat_base + (j - ext);
+            xdfs_ind[k * 2] = (u8)lba;
+            xdfs_ind[k * 2 + 1] = (u8)(lba >> 8);
+        }
+        for (u32 q = 0; q < 512; q++) {
+            u32 doff = patch + j * 512 + q;
+            xdfs_sec[q] = doff < len ? data[doff] : 0;
+        }
+        if (xwr(lba) != XDFS_OK)
+            return XDFS_E_IO;
+    }
+
+    /* indirect block update (before the inode commit) */
+    if (n_scat > 0) {
+        for (u32 k = 0; k < 512; k++)
+            xdfs_sec[k] = xdfs_ind[k];
+        if (xwr(ind ? ind : ind_lba_new) != XDFS_OK)
+            return XDFS_E_IO;
+    }
+
+    /* inode write — the commit point */
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    u8 *p = xdfs_sec + slot * INO_SZ;
+    xwr32(p + SIZE_OFF, size + len);
+    if (ext)
+        xwr32(p + NSEC_OFF, nsec + ext);
+    if (n_scat > 0 && ind == 0)
+        xwr32(p + IND_OFF, ind_lba_new);
+    if (xwr(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
     return XDFS_OK;
 }
 

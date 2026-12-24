@@ -186,3 +186,8 @@ user_rename_start:
     .incbin "build/user/rename.elf"
 .globl user_rename_end
 user_rename_end:
+.globl user_append_start
+user_append_start:
+    .incbin "build/user/append.elf"
+.globl user_append_end
+user_append_end:
