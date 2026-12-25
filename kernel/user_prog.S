@@ -196,3 +196,9 @@ user_write_start:
     .incbin "build/user/write.elf"
 .globl user_write_end
 user_write_end:
+
+.globl user_trunc_start
+user_trunc_start:
+    .incbin "build/user/trunc.elf"
+.globl user_trunc_end
+user_trunc_end:

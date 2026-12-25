@@ -832,6 +832,72 @@ XDFS_API int xdfs_write(const char *path, u32 off, const u8 *data, u32 len)
     return XDFS_OK;
 }
 
+/* shrink or grow an existing file to new_size bytes. Shrinking frees
+ * the sectors past the new EOF: if the file fits in the direct run
+ * again the whole scattered list and the indirect block are released
+ * (the inode drops the ind pointer, the sectors turn free at once —
+ * occupancy is derived from the inode table), otherwise only the
+ * scattered entries past the new EOF are cleared. Growing fills the
+ * new region with zeros in append-sized chunks, reusing the append
+ * commit logic. The inode write-back is the commit point. */
+XDFS_API int xdfs_truncate(const char *path, u32 new_size)
+{
+    u32 size, start, nsec, ind;
+    u8 type;
+    int slot = xlookup(path, &size, &start, &nsec, &ind, &type);
+    if (slot < 0)
+        return slot;
+    if (type != XDFS_T_FILE)
+        return XDFS_E_MISSING;
+    if (new_size == size)
+        return XDFS_OK;
+    if (new_size > XDFS_FILE_MAX)
+        return XDFS_E_TOOBIG;
+
+    if (new_size > size) {
+        /* grow: append zero chunks (each append commits on its own) */
+        static u8 xzero[4096];
+        u32 remain = new_size - size;
+        while (remain > 0) {
+            u32 chunk = remain < 4096 ? remain : 4096;
+            int r = xdfs_append(path, xzero, chunk);
+            if (r != XDFS_OK)
+                return r;
+            remain -= chunk;
+        }
+        return XDFS_OK;
+    }
+
+    /* shrink */
+    u32 new_total = (new_size + 511) / 512;
+    if (new_total > nsec) {
+        /* keep the first (new_total - nsec) scattered entries; the
+         * indirect block goes through its own buffer so the shared
+         * sector buffer stays free for the inode write-back below */
+        u32 keep = new_total - nsec;
+        if (xdfs_sys4(SYS_DREAD, ind, (u64)xdfs_ind, 0) != 0)
+            return XDFS_E_IO;
+        for (u32 k = keep * 2; k < 512; k++)
+            xdfs_ind[k] = 0;
+        if (xdfs_sys4(SYS_DWRITE, ind, (u64)xdfs_ind, 0) != 0)
+            return XDFS_E_IO;
+    }
+    if (xrd(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    u8 *p = xdfs_sec + slot * INO_SZ;
+    xwr32(p + SIZE_OFF, new_size);
+    if (new_total <= nsec) {
+        /* back inside the direct run: drop the scattered list and
+         * the indirect block, trim the run */
+        xwr32(p + NSEC_OFF, new_total);
+        if (ind)
+            xwr32(p + IND_OFF, 0);
+    }
+    if (xwr(INO_LBA) != XDFS_OK)
+        return XDFS_E_IO;
+    return XDFS_OK;
+}
+
 /* create if absent, verify if present — reboot-aware convenience */
 XDFS_API int xdfs_ensure(const char *path, const u8 *data, u32 len)
 {
