@@ -53,7 +53,7 @@ void _start(u64 id)
     if (fresh) {
         if (xdfs_format() != XDFS_OK)
             nf(4);
-        put_str("[dirs] formatted v4\n");
+        put_str("[dirs] formatted v5\n");
     }
 
     /* mode switch: OK = build (boot 1), E_EXISTS = verify (boot 2) */
@@ -133,6 +133,6 @@ void _start(u64 id)
         nf(13);
     put_str("[dirs] delete non-empty dir rejected: -9\n");
 
-    put_str("[dirs] ok: v4 directories verified\n");
+    put_str("[dirs] ok: v5 directories verified\n");
     xdfs_sys4(SYS_EXIT, 0, 0, 0);
 }

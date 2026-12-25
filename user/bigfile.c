@@ -57,7 +57,7 @@ void _start(u64 id)
         /* ---------- boot 1: build and verify ---------- */
         if (xdfs_format() != XDFS_OK)
             nf(4);
-        put_str("[bigfile] formatted v4\n");
+        put_str("[bigfile] formatted v5\n");
 
         /* direct-only file still works exactly like v2 */
         xdfs_fill_pattern("small.txt", buf, SMALL_LEN);
@@ -119,7 +119,7 @@ void _start(u64 id)
             nf(9);
         put_str("[bigfile] oversize create rejected: -2\n");
 
-        put_str("[bigfile] ok: v4 indirect blocks verified\n");
+        put_str("[bigfile] ok: v5 indirect blocks verified\n");
     } else {
         /* ---------- boot 2: persistence through the indirect path -- */
         xdfs_fill_pattern("mid.bin", buf, MID_LEN);

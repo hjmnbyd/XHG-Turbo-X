@@ -177,6 +177,6 @@ void _start(u64 id)
     if (xdfs_list() != XDFS_OK)
         nf(9);
 
-    put_str("[trunc] ok: v4 truncate verified\n");
+    put_str("[trunc] ok: v5 truncate verified\n");
     xdfs_sys4(SYS_EXIT, 0, 0, 0);
 }

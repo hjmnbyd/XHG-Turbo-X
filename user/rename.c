@@ -52,7 +52,7 @@ void _start(u64 id)
     if (fresh) {
         if (xdfs_format() != XDFS_OK)
             nf(4);
-        put_str("[mv] formatted v4\n");
+        put_str("[mv] formatted v5\n");
     }
 
     /* mode switch: OK = build (boot 1), E_EXISTS = verify (boot 2).
@@ -140,6 +140,6 @@ void _start(u64 id)
     if (xdfs_list() != XDFS_OK)
         nf(13);
 
-    put_str("[mv] ok: v4 rename and move verified\n");
+    put_str("[mv] ok: v5 rename and move verified\n");
     xdfs_sys4(SYS_EXIT, 0, 0, 0);
 }

@@ -69,7 +69,7 @@ void _start(u64 id)
     if (fresh) {
         if (xdfs_format() != XDFS_OK)
             nf(4);
-        put_str("[app] formatted v4\n");
+        put_str("[app] formatted v5\n");
     }
 
     u32 size = 0;
@@ -180,6 +180,6 @@ void _start(u64 id)
     if (xdfs_list() != XDFS_OK)
         nf(13);
 
-    put_str("[app] ok: v4 append verified\n");
+    put_str("[app] ok: v5 append verified\n");
     xdfs_sys4(SYS_EXIT, 0, 0, 0);
 }

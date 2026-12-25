@@ -3,9 +3,9 @@
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
  *
- * Layout (XDFS v4 — directories):
- *   LBA 512  superblock: magic "XDFS" + u32 version (4)
- *   LBA 513  inode sector: 16 slots x 32 bytes
+ * Layout (XDFS v5 — directories, V0.39 superblock relocation):
+ *   LBA 638  superblock: magic "XDFS" + u32 version (5)
+ *   LBA 639  inode sector: 16 slots x 32 bytes
  *            {name[12]; u32 size; u32 start; u32 nsec; u8 used;
  *             u32 ind; u8 type; u8 parent}
  *            type = XDFS_T_FILE or XDFS_T_DIR; parent = parent
@@ -54,8 +54,8 @@ typedef long i64;
 #define XDFS_E_NOTEMPTY (-9) /* delete: directory still has entries */
 #define XDFS_E_CYCLE (-10)   /* rename: directory moved into itself */
 
-#define SB_LBA      512
-#define INO_LBA     513
+#define SB_LBA      638
+#define INO_LBA     639
 #define DATA0       640
 #define DATA_END    2880
 #define XDFS_MAX_FILES   16
@@ -263,7 +263,7 @@ XDFS_API int xdfs_probe(void)
         return XDFS_E_IO;
     return (xdfs_sec[0] == 'X' && xdfs_sec[1] == 'D' &&
             xdfs_sec[2] == 'F' && xdfs_sec[3] == 'S' &&
-            xrd32(xdfs_sec + 4) == 4) ? 0 : 1;
+            xrd32(xdfs_sec + 4) == 5) ? 0 : 1;
 }
 
 XDFS_API int xdfs_format(void)
@@ -273,7 +273,7 @@ XDFS_API int xdfs_format(void)
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
     xdfs_sec[0] = 'X'; xdfs_sec[1] = 'D'; xdfs_sec[2] = 'F'; xdfs_sec[3] = 'S';
-    xwr32(xdfs_sec + 4, 4);          /* version 4 */
+    xwr32(xdfs_sec + 4, 5);          /* version 5 */
     return xwr(SB_LBA);
 }
 
