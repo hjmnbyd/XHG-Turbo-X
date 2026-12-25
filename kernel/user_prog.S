@@ -191,3 +191,8 @@ user_append_start:
     .incbin "build/user/append.elf"
 .globl user_append_end
 user_append_end:
+.globl user_write_start
+user_write_start:
+    .incbin "build/user/write.elf"
+.globl user_write_end
+user_write_end:

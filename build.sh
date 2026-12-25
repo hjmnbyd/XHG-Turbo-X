@@ -13,7 +13,7 @@ mkdir -p build build/user
 rm -f build/*.o build/*.elf build/*.bin build/user/*.o build/user/*.elf build/user/*.bin
 
 echo "[0/4] Building ring-3 user programs (ELF64)..."
-for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo sigq schedstat fsdir disk dfs pipeb pipewb fsdemo pingpong alarmdemo priodemo argsdemo hotpdemo gfxdemo notes bigpipe bigfile dirs rename append; do
+for src in hello forkdemo crash grow waitdemo killdemo brkdemo bgdemo sigdemo sigq schedstat fsdir disk dfs pipeb pipewb fsdemo pingpong alarmdemo priodemo argsdemo hotpdemo gfxdemo notes bigpipe bigfile dirs rename append write; do
     "$CC" $UCFLAGS -c "user/$src.c" -o "build/user/$src.o"
     ld -T user/link.ld -o "build/user/$src.elf" "build/user/$src.o"
 done
@@ -45,6 +45,14 @@ fi
 
 if [ "$BEND" -gt $((0x4500000)) ]; then
     echo "error: __bss_end=$BEND exceeds 0x4500000"
+    exit 1
+fi
+
+# V0.37 boot-chain gate: the kernel file lives at disk LBA 9..511 (the
+# XDFS superblock owns LBA 512) and loads at RAM 0x9000..0x47FFF (the
+# fine page tables live at 0x60000). 503 sectors = 257536 bytes.
+if [ "$KBYTES" -gt 257536 ]; then
+    echo "error: kernel.bin=$KBYTES exceeds the boot-chain limit 257536 bytes (disk LBA 9..511, RAM 0x9000..0x47FFF)"
     exit 1
 fi
 

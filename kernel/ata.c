@@ -21,7 +21,8 @@
 #define ATA_CMD_FLUSH  0xE7
 
 /* 1.44MB floppy image geometry: 2880 sectors of 512 bytes. The low
- * region holds boot stages, kernel and the ledger (LBA 450). */
+ * region holds boot stages, the ledger (LBA 8) and the kernel
+ * image (LBA 9 up to 511). */
 #define SECTOR_COUNT   2880
 #define DATA_LBA       512
 

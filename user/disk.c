@@ -130,8 +130,8 @@ void _start(u64 id)
     put_str("[disk] rewrite verified, neighbour sector untouched\n");
 
     /* out-of-range LBAs must be rejected: below data area, past end */
-    if (sys4(SYS_DREAD, 450, (u64)rbuf, 0) == 0)
-        fail(4);                    /* ledger LBA is reserved */
+    if (sys4(SYS_DREAD, 8, (u64)rbuf, 0) == 0)
+        fail(4);                    /* ledger LBA is reserved (V0.37: 450 -> 8) */
     if (sys4(SYS_DWRITE, 3000, (u64)wbuf, 0) == 0)
             fail(4);
     put_str("[disk] reserved and out-of-range LBAs rejected\n");

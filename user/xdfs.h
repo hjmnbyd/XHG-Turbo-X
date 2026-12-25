@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.36 — XDFS user-space library (header-only).
+/* XHG Turbo X V0.37 — XDFS user-space library (header-only).
  * The V0.28-V0.30 disk filesystem, lifted out of the demo into a
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
@@ -779,6 +779,56 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
         xwr32(p + IND_OFF, ind_lba_new);
     if (xwr(INO_LBA) != XDFS_OK)
         return XDFS_E_IO;
+    return XDFS_OK;
+}
+
+/* overwrite bytes at an arbitrary offset inside an existing file.
+ * The file never grows here — regions past the current size are
+ * refused with XDFS_E_RANGE (growth is xdfs_append's job). Writes go
+ * sector by sector: a whole sector is composed in the buffer and
+ * written directly, a partial sector is read, patched and written
+ * back. Each sector is its own commit; a failed multi-sector write
+ * may leave earlier sectors updated (like real filesystems, no
+ * multi-sector transaction). */
+XDFS_API int xdfs_write(const char *path, u32 off, const u8 *data, u32 len)
+{
+    u32 size, start, nsec, ind;
+    u8 type;
+    int slot = xlookup(path, &size, &start, &nsec, &ind, &type);
+    if (slot < 0)
+        return slot;
+    if (type != XDFS_T_FILE)
+        return XDFS_E_MISSING;
+    if (len == 0)
+        return XDFS_OK;
+    if (off >= size || size - off < len)
+        return XDFS_E_RANGE;
+
+    u32 b = off >> 9, o = off & 511u;
+    while (len > 0) {
+        u32 lba;
+        int r = xsec_lba(b, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        u32 c = 512 - o;
+        if (c > len)
+            c = len;
+        if (c == 512 && o == 0) {
+            for (u32 k = 0; k < 512; k++)
+                xdfs_sec[k] = data[k];
+        } else {
+            if (xrd(lba) != XDFS_OK)
+                return XDFS_E_IO;
+            for (u32 k = 0; k < c; k++)
+                xdfs_sec[o + k] = data[k];
+        }
+        if (xwr(lba) != XDFS_OK)
+            return XDFS_E_IO;
+        data += c;
+        len -= c;
+        b++;
+        o = 0;
+    }
     return XDFS_OK;
 }
 

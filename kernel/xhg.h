@@ -17,8 +17,8 @@ typedef int            i32;
 typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
-#define XHG_VERSION_MINOR 31
-#define XHG_VERSION_STRING "XHG Turbo X V0.36"
+#define XHG_VERSION_MINOR 32
+#define XHG_VERSION_STRING "XHG Turbo X V0.37"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {

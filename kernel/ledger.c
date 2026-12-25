@@ -1,13 +1,15 @@
 /* XHG Turbo X V0.4 — boot ledger self-clearing.
  * stage2 marks "attempted" (fail_count=1) before handing control over;
  * a healthy kernel clears the ledger so the next boot skips the repair
- * countdown. Ledger lives at disk LBA 450, mirror in RAM at 0x5A00.
+ * countdown. Ledger lives at disk LBA 8 (V0.37: moved from LBA 450 —
+ * the kernel image outgrew that sector; LBA 4..8 is the stage2 pad,
+ * permanently reserved), mirror in RAM at 0x5A00.
  * ATA PIO write, ports 0x1F0-0x1F7 (identity-mapped I/O, no paging needed).
  */
 #include "xhg.h"
 
 #define LEDGER_RAM  0x5A00
-#define LEDGER_LBA  450
+#define LEDGER_LBA  8
 #define LEDGER_MAGIC 0x58475358u
 
 static inline void outb(u16 p, u8 v){ asm volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
