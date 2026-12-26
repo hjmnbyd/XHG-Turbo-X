@@ -241,4 +241,100 @@ static int x_fclose(XFILE *f)
 static int x_fremove(const char *path) { return xdfs_delete(path); }
 static int x_fexists(const char *path) { return xdfs_stat2(path, 0, 0, 0, 0); }
 
+/* ---- V0.41: char/line input + formatted output ---- */
+
+/* one character, EOF (-1) past the end */
+static int x_fgetc(XFILE *f)
+{
+    if (!f->open || f->pos >= f->size)
+        return -1;
+    return f->buf[f->pos++];
+}
+
+/* read one line into dst (at most n-1 chars, '\n' kept, NUL
+ * terminated); returns dst, or 0 at EOF with nothing read */
+static char *x_fgets(char *dst, int n, XFILE *f)
+{
+    if (!f->open || n < 1 || f->pos >= f->size)
+        return 0;
+    u32 i = 0;
+    while (i < (u32)n - 1 && f->pos < f->size) {
+        char c = (char)f->buf[f->pos++];
+        dst[i++] = c;
+        if (c == '\n')
+            break;
+    }
+    dst[i] = 0;
+    return dst;
+}
+
+/* formatted output to the console: %s %d %u %x %c %%, stdio_x's
+ * answer to printf for ring-3 demos (varargs are compiler-provided,
+ * no libc involved) */
+static void x_vprintf(const char *fmt, __builtin_va_list ap)
+{
+    char c[2];
+    c[1] = 0;
+    for (u32 k = 0; fmt[k]; k++) {
+        if (fmt[k] != '%') {
+            c[0] = fmt[k];
+            put_str(c);
+            continue;
+        }
+        k++;
+        switch (fmt[k]) {
+        case 's':
+            put_str(__builtin_va_arg(ap, const char *));
+            break;
+        case 'd': {
+            i64 v = (i64)__builtin_va_arg(ap, int);
+            if (v < 0) {
+                put_str("-");
+                v = -v;
+            }
+            put_num((u64)v);
+            break;
+        }
+        case 'u':
+            put_num((u64)__builtin_va_arg(ap, unsigned int));
+            break;
+        case 'x': {
+            u64 v = (u64)__builtin_va_arg(ap, unsigned int);
+            char hx[9];
+            for (int j = 7; j >= 0; j--) {
+                int d = (int)(v & 15);
+                hx[j] = (char)(d < 10 ? '0' + d : 'a' + d - 10);
+                v >>= 4;
+            }
+            hx[8] = 0;
+            put_str(hx);
+            break;
+        }
+        case 'c':
+            c[0] = (char)__builtin_va_arg(ap, int);
+            put_str(c);
+            c[0] = 0;
+            break;
+        case '%':
+            c[0] = '%';
+            put_str(c);
+            c[0] = 0;
+            break;
+        default:
+            c[0] = fmt[k];
+            put_str(c);
+            c[0] = 0;
+            break;
+        }
+    }
+}
+
+static void x_printf(const char *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    x_vprintf(fmt, ap);
+    __builtin_va_end(ap);
+}
+
 #endif

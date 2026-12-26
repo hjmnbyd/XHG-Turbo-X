@@ -208,3 +208,9 @@ user_ed_start:
     .incbin "build/user/ed.elf"
 .globl user_ed_end
 user_ed_end:
+
+.globl user_wc_start
+user_wc_start:
+    .incbin "build/user/wc.elf"
+.globl user_wc_end
+user_wc_end:
