@@ -202,3 +202,9 @@ user_trunc_start:
     .incbin "build/user/trunc.elf"
 .globl user_trunc_end
 user_trunc_end:
+
+.globl user_ed_start
+user_ed_start:
+    .incbin "build/user/ed.elf"
+.globl user_ed_end
+user_ed_end:
