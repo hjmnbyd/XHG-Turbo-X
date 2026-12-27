@@ -1,4 +1,4 @@
-/* XHG Turbo X V0.32 — big-pipe demo (lingguang rewrite).
+/* XHG Turbo X V0.43 — big-pipe demo (lingguang rewrite).
  * Exercises XHG_SYS_PIPE_BIG (36): a pipe whose ring buffer is
  * kmalloc'd in the kernel with a caller-chosen capacity (here 4 KB,
  * usable 4095 bytes), instead of the fixed 256-byte static buffers.
@@ -9,6 +9,8 @@
  *      PIPE_GB (blocking) and verifies every byte — many full/empty
  *      park/wake cycles in one run.
  *   3. small pipes (PIPE_NEW, static buffer) still work afterwards.
+ *   4. V0.43: 16-slot pipe table — 7 small + 8 big allocate, full
+ *      table refuses more, free-then-reuse works.
  * Exits 0 with "[bigpipe] ok: ..." on success.
  */
 typedef unsigned long u64;
@@ -123,8 +125,8 @@ void _start(u64 argc, u64 argv)
 
     /* ---- 1. big pipe + capacity probe ---- */
     i64 id = sys3(SYS_PIPE_BIG, 4096, 0);
-    if (id < 4)
-        bf(1);                       /* want a big slot (4..7) */
+    if (id < 8)
+        bf(1);                       /* want a big slot (8..15, V0.43) */
 
     /* fill to the brim: usable must be exactly 4095; the pattern is
      * continuous across PUTs (position = global offset) */
@@ -219,7 +221,7 @@ void _start(u64 argc, u64 argv)
 
     /* ---- 3. small pipes still work ---- */
     i64 sp = sys3(SYS_PIPE_NEW, 0, 0);
-    if (sp < 1 || sp > 3)
+    if (sp < 1 || sp > 7)
         bf(15);
     if (sys4(SYS_PIPE_PUT, sp, (u64)"ok", 2) != 2)
         bf(16);
@@ -228,6 +230,42 @@ void _start(u64 argc, u64 argv)
         bf(17);
     sys3(SYS_PIPE_DEL, sp, 0);
 
-    put_str("[bigpipe] ok: 20000 bytes through 4KB pipe, all verified\n");
+    /* ---- 4. V0.43: 16-slot table, fill to the brim ----
+     * 7 small slots (1..7) + 8 big slots (8..15). The phase-1 big
+     * pipe (id 8) is already closed, so all 15 allocatable ids must
+     * come up: 7 small + 8 big, then everything frees and one more
+     * of each kind still allocates. */
+    i64 small[7], big[8];
+    int ns = 0, nb = 0;
+    for (int k = 0; k < 7; k++) {
+        small[ns] = sys3(SYS_PIPE_NEW, 0, 0);
+        if (small[ns] < 1 || small[ns] > 7)
+            bf(18);                  /* small table should hold 7 */
+        ns++;
+    }
+    for (int k = 0; k < 8; k++) {
+        big[nb] = sys3(SYS_PIPE_BIG, 2048, 0);
+        if (big[nb] < 8 || big[nb] > 15)
+            bf(19);                  /* big table should hold 8 */
+        nb++;
+    }
+    if (sys3(SYS_PIPE_NEW, 0, 0) != -1)
+        bf(20);                      /* small table must be full */
+    if (sys3(SYS_PIPE_BIG, 2048, 0) != -1)
+        bf(21);                      /* big table must be full */
+    put_str("[bigpipe] 16-slot table: 7 small + 8 big allocated, full\n");
+    for (int k = 0; k < ns; k++)
+        sys3(SYS_PIPE_DEL, small[k], 0);
+    for (int k = 0; k < nb; k++)
+        sys3(SYS_PIPE_DEL, big[k], 0);
+    i64 rs = sys3(SYS_PIPE_NEW, 0, 0);
+    i64 rb = sys3(SYS_PIPE_BIG, 2048, 0);
+    if (rs < 1 || rb < 8)
+        bf(22);                      /* reuse after free must work */
+    sys3(SYS_PIPE_DEL, rs, 0);
+    sys3(SYS_PIPE_DEL, rb, 0);
+    put_str("[bigpipe] all 15 pipes freed, reuse verified\n");
+
+    put_str("[bigpipe] ok: 20000 bytes through 4KB pipe + 16-slot table, all verified\n");
     sys3(SYS_EXIT, 0, 0);
 }

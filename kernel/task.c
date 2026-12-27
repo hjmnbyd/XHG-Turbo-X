@@ -37,11 +37,11 @@
 #define STACK_STRIDE    0x200000ull
 
 #define PIPE_CAP        256
-#define PIPE_COUNT      8           /* pipe 0 = legacy global pipe */
+#define PIPE_COUNT      16          /* V0.43: pipe 0 = legacy global pipe */
 /* V0.32: pipes 1..3 keep their static 256-byte buffers; pipes 4..7 are
  * "big pipes" whose ring buffer is kmalloc'd at creation time (the
  * caller picks the capacity, up to 64 KB). */
-#define PIPE_BIG_FIRST  4
+#define PIPE_BIG_FIRST  8           /* V0.43: small 1..7, big 8..15 */
 #define PIPE_BIG_MIN    2
 #define PIPE_BIG_MAX    65536
 
@@ -726,7 +726,9 @@ i64 pipe_put(i64 id, const u8 *buf, u64 len)
     struct pipe *p = &pipes[id];
     u64 n = 0;
     while (n < len) {
-        u32 next = (p->head + 1) % p->cap;
+        u32 next = p->head + 1;               /* V0.43: wrap check, no % */
+        if (next >= p->cap)
+            next = 0;
         if (next == p->tail)
             break;                            /* full */
         p->buf[p->head] = buf[n++];
@@ -750,7 +752,8 @@ i64 pipe_read_from(i64 id, u8 *buf, u64 len)
     u64 n = 0;
     while (n < len && p->tail != p->head) {
         buf[n++] = p->buf[p->tail];
-        p->tail = (p->tail + 1) % p->cap;
+        u32 next = p->tail + 1;               /* V0.43: wrap check, no % */
+        p->tail = (next >= p->cap) ? 0 : next;
     }
     if (n > 0)
         for (int i = 0; i < TASK_MAX; i++)
