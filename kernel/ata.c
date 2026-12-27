@@ -9,6 +9,7 @@
  */
 #include "xhg.h"
 
+#define ATA_ERROR      0x1F1
 #define ATA_DATA       0x1F0
 #define ATA_SECCOUNT   0x1F2
 #define ATA_LBA_LO     0x1F3
@@ -37,25 +38,52 @@ static inline void insw_rep(u16 p, void *buf, int words)
     asm volatile("rep insw" : "+D"(buf), "+c"(words) : "d"(p) : "memory");
 }
 
+static u32 cur_lba;
+static const char *cur_op;
+static const char *cur_step;
+
+static void ata_fail(const char *what, u8 st)
+{
+    console_puts("[ata] ");
+    console_puts(cur_op ? cur_op : "?");
+    console_puts(" lba=");
+    console_puthex(cur_lba);
+    console_puts(" ");
+    console_puts(cur_step ? cur_step : "?");
+    console_puts(" ");
+    console_puts(what);
+    console_puts(" st=");
+    console_puthex(st);
+    console_puts(" err=");
+    console_puthex(inb(ATA_ERROR));
+    console_puts("\n");
+}
+
+#define ATA_WAIT_LOOPS 500000000u
+
 static int ata_wait_not_busy(void)
 {
-    for (int i = 0; i < 1000000; i++)
+    for (u32 i = 0; i < ATA_WAIT_LOOPS; i++)
         if (!(inb(ATA_STATUS) & 0x80))   /* BSY clear */
             return 0;
+    ata_fail("timeout-busy", inb(ATA_STATUS));
     return -1;
 }
 
 static int ata_wait_drq(void)
 {
-    for (int i = 0; i < 1000000; i++) {
+    for (u32 i = 0; i < ATA_WAIT_LOOPS; i++) {
         u8 st = inb(ATA_STATUS);
         if (st & 0x80)                   /* BSY: keep waiting */
             continue;
-        if (st & 0x01 || st & 0x20)      /* ERR or DF */
+        if (st & 0x01 || st & 0x20) {    /* ERR or DF */
+            ata_fail((st & 0x01) ? "err" : "df", st);
             return -1;
+        }
         if (st & 0x08)                   /* DRQ set: data ready */
             return 0;
     }
+    ata_fail("timeout-drq", inb(ATA_STATUS));
     return -1;
 }
 
@@ -72,8 +100,9 @@ i64 ata_read_sector(u32 lba, u8 *buf)
 {
     if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
         return -1;
+    cur_lba = lba; cur_op = "rd"; cur_step = "pre";
     if (ata_wait_not_busy() != 0)
-        return -1;
+        return -1; cur_step = "drq";
     ata_setup_lba(lba);
     outb(ATA_STATUS, ATA_CMD_READ);
     if (ata_wait_drq() != 0)
@@ -86,19 +115,23 @@ i64 ata_write_sector(u32 lba, const u8 *buf)
 {
     if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
         return -1;
+    cur_lba = lba; cur_op = "wr"; cur_step = "pre";
     if (ata_wait_not_busy() != 0)
         return -1;
     ata_setup_lba(lba);
     outb(ATA_STATUS, ATA_CMD_WRITE);
+    cur_step = "drq";
     if (ata_wait_drq() != 0)
         return -1;
     outsw_rep(ATA_DATA, buf, 256);
     /* the device raises BSY while it finishes the write — wait for it
      * before issuing FLUSH, or the command lands while BSY and the
      * next transfer sees ERR (bit back-to-back writes) */
+    cur_step = "post";
     if (ata_wait_not_busy() != 0)
         return -1;
     outb(ATA_STATUS, ATA_CMD_FLUSH);
+    cur_step = "flush";
     if (ata_wait_not_busy() != 0)
         return -1;
     return 0;

@@ -30,6 +30,16 @@ static void nf(int code)
     xdfs_sys4(SYS_EXIT, (u64)code, 0, 0);
 }
 
+static void nfr(int code, i64 rc)
+{
+    put_str("[bigfile] FAILED code=");
+    put_num((u64)code);
+    put_str(" rc=");
+    put_num((u64)-rc);
+    put_str("\n");
+    xdfs_sys4(SYS_EXIT, (u64)code, 0, 0);
+}
+
 static u8 *bigbuf(void)
 {
     i64 base = xdfs_sys4(SYS_BRK, 0, 0, 0);
@@ -57,7 +67,7 @@ void _start(u64 id)
         /* ---------- boot 1: build and verify ---------- */
         if (xdfs_format() != XDFS_OK)
             nf(4);
-        put_str("[bigfile] formatted v5\n");
+        put_str("[bigfile] formatted v6\n");
 
         /* direct-only file still works exactly like v2 */
         xdfs_fill_pattern("small.txt", buf, SMALL_LEN);
@@ -75,18 +85,18 @@ void _start(u64 id)
 
         /* the big one: 64-sector direct run + 132 scattered sectors */
         xdfs_fill_pattern("big.bin", buf, BIG_LEN);
-        if (xdfs_create("big.bin", buf, BIG_LEN) != XDFS_OK)
-            nf(6);
-        if (xdfs_stat2("big.bin", &size, &start, &nsec, &ind) != XDFS_OK)
-            nf(6);
+        { i64 rc = xdfs_create("big.bin", buf, BIG_LEN);
+          if (rc != XDFS_OK) nfr(6, rc); }
+        { i64 rc = xdfs_stat2("big.bin", &size, &start, &nsec, &ind);
+          if (rc != XDFS_OK) nfr(6, rc); }
         if (size != BIG_LEN || nsec != XDFS_MAX_SECTORS || ind == 0)
             nf(6);
         put_str("[bigfile] big.bin: 100000B, direct 64 + scattered 132");
         put_str(" sectors, ind block LBA ");
         put_num(ind);
         put_str("\n");
-        if (xdfs_verify("big.bin", buf, BIG_LEN) != XDFS_OK)
-            nf(6);
+        { i64 rc = xdfs_verify("big.bin", buf, BIG_LEN);
+          if (rc != XDFS_OK) nfr(6, rc); }
         put_str("[bigfile] big.bin verified: indirect read-back all match\n");
 
         /* first-fit must drop mid.bin into the hole small.txt leaves */
@@ -97,7 +107,7 @@ void _start(u64 id)
             nf(7);
         if (xdfs_stat2("mid.bin", &size, &start, &nsec, &ind) != XDFS_OK)
             nf(7);
-        if (start != 640)
+        if (start != DATA0)
             nf(7);
         put_str("[bigfile] gap reuse: mid.bin at LBA ");
         put_num(start);
@@ -105,13 +115,13 @@ void _start(u64 id)
 
         /* delete the big file: every sector (direct + ind + scattered)
          * must return to the free pool at once */
-        if (xdfs_delete("big.bin") != XDFS_OK)
-            nf(8);
+        { i64 rc = xdfs_delete("big.bin");
+          if (rc != XDFS_OK) nfr(8, rc); }
         xdfs_fill_pattern("big2.bin", buf, BIG_LEN);
-        if (xdfs_create("big2.bin", buf, BIG_LEN) != XDFS_OK)
-            nf(8);
-        if (xdfs_verify("big2.bin", buf, BIG_LEN) != XDFS_OK)
-            nf(8);
+        { i64 rc = xdfs_create("big2.bin", buf, BIG_LEN);
+          if (rc != XDFS_OK) nfr(8, rc); }
+        { i64 rc = xdfs_verify("big2.bin", buf, BIG_LEN);
+          if (rc != XDFS_OK) nfr(8, rc); }
         put_str("[bigfile] big2.bin recreated in reclaimed space, verified\n");
 
         /* the cap: 170000 bytes must be refused with XDFS_E_TOOBIG */
@@ -119,19 +129,19 @@ void _start(u64 id)
             nf(9);
         put_str("[bigfile] oversize create rejected: -2\n");
 
-        put_str("[bigfile] ok: v5 indirect blocks verified\n");
+        put_str("[bigfile] ok: v6 indirect blocks verified\n");
     } else {
         /* ---------- boot 2: persistence through the indirect path -- */
         xdfs_fill_pattern("mid.bin", buf, MID_LEN);
-        if (xdfs_verify("mid.bin", buf, MID_LEN) != XDFS_OK)
-            nf(10);
+        { i64 rc = xdfs_verify("mid.bin", buf, MID_LEN);
+          if (rc != XDFS_OK) nfr(10, rc); }
         xdfs_fill_pattern("big2.bin", buf, BIG_LEN);
-        if (xdfs_stat2("big2.bin", &size, &start, &nsec, &ind) != XDFS_OK)
-            nf(10);
+        { i64 rc = xdfs_stat2("big2.bin", &size, &start, &nsec, &ind);
+          if (rc != XDFS_OK) nfr(10, rc); }
         if (size != BIG_LEN || nsec != XDFS_MAX_SECTORS || ind == 0)
             nf(10);
-        if (xdfs_verify("big2.bin", buf, BIG_LEN) != XDFS_OK)
-            nf(10);
+        { i64 rc = xdfs_verify("big2.bin", buf, BIG_LEN);
+          if (rc != XDFS_OK) nfr(10, rc); }
         put_str("[bigfile] boot2: mid + big2 persist, scattered LBAs intact\n");
         put_str("[bigfile] ok: reboot persistence verified\n");
     }

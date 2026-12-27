@@ -130,6 +130,8 @@ extern const u8 user_ed_start[];
 extern const u8 user_ed_end[];
 extern const u8 user_wc_start[];
 extern const u8 user_wc_end[];
+extern const u8 user_report_start[];
+extern const u8 user_report_end[];
 
 /* V0.10: load an embedded ELF64 image and report its entry point.
  * Returns 0 and sets *entry on success, -1 on a malformed image. */
@@ -163,6 +165,7 @@ static const struct prog progs[] = {
     { "trunc",   user_trunc_start,   user_trunc_end },
     { "ed",      user_ed_start,      user_ed_end },
     { "wc",      user_wc_start,      user_wc_end },
+    { "report",  user_report_start,  user_report_end },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 

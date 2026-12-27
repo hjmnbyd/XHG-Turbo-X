@@ -4,13 +4,13 @@
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
  *
  * Layout (XDFS v5 — directories, V0.39 superblock relocation):
- *   LBA 638  superblock: magic "XDFS" + u32 version (5)
- *   LBA 639  inode sector: 16 slots x 32 bytes
+ *   LBA 638  superblock: magic "XDFS" + u32 version (6)
+ *   LBA 639-640  inode area (v6): 32 slots x 32 bytes
  *            {name[12]; u32 size; u32 start; u32 nsec; u8 used;
  *             u32 ind; u8 type; u8 parent}
  *            type = XDFS_T_FILE or XDFS_T_DIR; parent = parent
  *            directory's slot (XDFS_ROOT for root entries).
- *   [640,2880) data area.
+ *   [641,2880) data area.
  *   Directories occupy no data sectors: membership is derived from
  *   the parent pointers alone, so the occupancy logic is unchanged.
  *   Small files (<= 64 sectors): one contiguous run, exactly like v2.
@@ -56,9 +56,11 @@ typedef long i64;
 
 #define SB_LBA      638
 #define INO_LBA     639
-#define DATA0       640
+#define INO_SECS    2              /* v6: inode area is LBA 639..640 */
+#define INO_PER_SEC 16
+#define DATA0       641
 #define DATA_END    2880
-#define XDFS_MAX_FILES   16
+#define XDFS_MAX_FILES   (INO_SECS * INO_PER_SEC)   /* 32 slots since v6 */
 #define XDFS_MAX_SECTORS 64      /* direct run cap */
 #define XDFS_IND_MAX     256     /* scattered sectors per indirect block */
 #define XDFS_FILE_MAX    ((XDFS_MAX_SECTORS + XDFS_IND_MAX) * 512)
@@ -113,6 +115,11 @@ XDFS_API void put_num(u64 v)
 
 static u8 xdfs_sec[512];
 static u8 xdfs_ind[512];
+
+/* v6: slot -> its sector and in-sector byte offset. A scan leaves the
+ * slot's own sector in xdfs_sec, indexed by slot % INO_PER_SEC. */
+static u32 xino_sec(u32 slot)        { return INO_LBA + slot / INO_PER_SEC; }
+static u32 xino_off(u32 slot)        { return (slot % INO_PER_SEC) * INO_SZ; }
 
 /* occupancy bitmap over [0, DATA_END), rebuilt from the inode table */
 #define OCC_BYTES ((DATA_END + 7) / 8)
@@ -172,18 +179,20 @@ static void xname_cpy(u8 *slot, const char *name)
 static int xino_find(const char *name, int parent, u32 *size, u32 *start,
                      u32 *nsec, u32 *ind, u8 *type)
 {
-    if (xrd(INO_LBA) != XDFS_OK)
-        return -2;
     u8 want = parent < 0 ? (u8)XDFS_ROOT : (u8)parent;
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-        u8 *p = xdfs_sec + i * INO_SZ;
-        if (p[USED_OFF] && p[PARENT_OFF] == want && xname_eq(p, name)) {
-            if (size)  *size  = xrd32(p + SIZE_OFF);
-            if (start) *start = xrd32(p + START_OFF);
-            if (nsec)  *nsec  = xrd32(p + NSEC_OFF);
-            if (ind)   *ind   = xrd32(p + IND_OFF);
-            if (type)  *type  = p[TYPE_OFF];
-            return (int)i;
+    for (u32 sc = 0; sc < INO_SECS; sc++) {
+        if (xrd(INO_LBA + sc) != XDFS_OK)
+            return -2;
+        for (u32 i = 0; i < INO_PER_SEC; i++) {
+            u8 *p = xdfs_sec + i * INO_SZ;
+            if (p[USED_OFF] && p[PARENT_OFF] == want && xname_eq(p, name)) {
+                if (size)  *size  = xrd32(p + SIZE_OFF);
+                if (start) *start = xrd32(p + START_OFF);
+                if (nsec)  *nsec  = xrd32(p + NSEC_OFF);
+                if (ind)   *ind   = xrd32(p + IND_OFF);
+                if (type)  *type  = p[TYPE_OFF];
+                return (int)(sc * INO_PER_SEC + i);
+            }
         }
     }
     return -1;
@@ -232,7 +241,7 @@ static int xsplit(const char *path, int *dir, char *name_out)
             return XDFS_E_IO;
         if (s < 0)
             return XDFS_E_MISSING;
-        if (xdfs_sec[s * INO_SZ + TYPE_OFF] != XDFS_T_DIR)
+        if (xdfs_sec[xino_off(s) + TYPE_OFF] != XDFS_T_DIR)
             return XDFS_E_MISSING;    /* file used as a directory */
         cur = s;
     }
@@ -263,17 +272,19 @@ XDFS_API int xdfs_probe(void)
         return XDFS_E_IO;
     return (xdfs_sec[0] == 'X' && xdfs_sec[1] == 'D' &&
             xdfs_sec[2] == 'F' && xdfs_sec[3] == 'S' &&
-            xrd32(xdfs_sec + 4) == 5) ? 0 : 1;
+            xrd32(xdfs_sec + 4) == 6) ? 0 : 1;
 }
 
 XDFS_API int xdfs_format(void)
 {
-    for (u32 k = 0; k < 512; k++)
-        xdfs_sec[k] = 0;
-    if (xwr(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
+    for (u32 sc = 0; sc < INO_SECS; sc++) {
+        for (u32 k = 0; k < 512; k++)
+            xdfs_sec[k] = 0;
+        if (xwr(INO_LBA + sc) != XDFS_OK)
+            return XDFS_E_IO;
+    }
     xdfs_sec[0] = 'X'; xdfs_sec[1] = 'D'; xdfs_sec[2] = 'F'; xdfs_sec[3] = 'S';
-    xwr32(xdfs_sec + 4, 5);          /* version 5 */
+    xwr32(xdfs_sec + 4, 6);          /* version 6 */
     return xwr(SB_LBA);
 }
 
@@ -296,14 +307,17 @@ static int xocc_build(void)
     u32 st[XDFS_MAX_FILES], ns[XDFS_MAX_FILES], in[XDFS_MAX_FILES];
     u8  used[XDFS_MAX_FILES];
 
-    if (xrd(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-        u8 *p = xdfs_sec + i * INO_SZ;
-        used[i] = p[USED_OFF];
-        st[i] = xrd32(p + START_OFF);
-        ns[i] = xrd32(p + NSEC_OFF);
-        in[i] = xrd32(p + IND_OFF);
+    for (u32 sc = 0; sc < INO_SECS; sc++) {
+        if (xrd(INO_LBA + sc) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 i = 0; i < INO_PER_SEC; i++) {
+            u32 k = sc * INO_PER_SEC + i;
+            u8 *p = xdfs_sec + i * INO_SZ;
+            used[k] = p[USED_OFF];
+            st[k] = xrd32(p + START_OFF);
+            ns[k] = xrd32(p + NSEC_OFF);
+            in[k] = xrd32(p + IND_OFF);
+        }
     }
     for (u32 k = 0; k < OCC_BYTES; k++)
         xdfs_occ[k] = 0;
@@ -398,13 +412,15 @@ XDFS_API int xdfs_create(const char *path, const u8 *data, u32 len)
     }
 
     int slot = -1;
-    if (xrd(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++)
-        if (!xdfs_sec[i * INO_SZ + USED_OFF]) {
-            slot = (int)i;
-            break;
-        }
+    for (u32 sc = 0; sc < INO_SECS && slot < 0; sc++) {
+        if (xrd(INO_LBA + sc) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 i = 0; i < INO_PER_SEC; i++)
+            if (!xdfs_sec[i * INO_SZ + USED_OFF]) {
+                slot = (int)(sc * INO_PER_SEC + i);
+                break;
+            }
+    }
     if (slot < 0)
         return XDFS_E_NOSLOT;
 
@@ -439,9 +455,9 @@ XDFS_API int xdfs_create(const char *path, const u8 *data, u32 len)
             return XDFS_E_IO;
     }
     /* inode write — the commit point */
-    if (xrd(INO_LBA) != XDFS_OK)
+    if (xrd(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
-    u8 *p = xdfs_sec + slot * INO_SZ;
+    u8 *p = xdfs_sec + xino_off(slot);
     xname_cpy(p, name);
     xwr32(p + SIZE_OFF, len);
     xwr32(p + START_OFF, start);
@@ -450,7 +466,7 @@ XDFS_API int xdfs_create(const char *path, const u8 *data, u32 len)
     p[USED_OFF] = 1;
     p[TYPE_OFF] = XDFS_T_FILE;
     p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
-    if (xwr(INO_LBA) != XDFS_OK)
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
@@ -466,17 +482,21 @@ XDFS_API int xdfs_mkdir(const char *path)
         return r;
     if (xino_find(name, dir, 0, 0, 0, 0, 0) >= 0)
         return XDFS_E_EXISTS;
-    if (xrd(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
     int slot = -1;
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++)
-        if (!xdfs_sec[i * INO_SZ + USED_OFF]) {
-            slot = (int)i;
-            break;
-        }
+    for (u32 sc = 0; sc < INO_SECS && slot < 0; sc++) {
+        if (xrd(INO_LBA + sc) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 i = 0; i < INO_PER_SEC; i++)
+            if (!xdfs_sec[i * INO_SZ + USED_OFF]) {
+                slot = (int)(sc * INO_PER_SEC + i);
+                break;
+            }
+    }
     if (slot < 0)
         return XDFS_E_NOSLOT;
-    u8 *p = xdfs_sec + slot * INO_SZ;
+    if (xrd(xino_sec(slot)) != XDFS_OK)
+        return XDFS_E_IO;
+    u8 *p = xdfs_sec + xino_off(slot);
     xname_cpy(p, name);
     xwr32(p + SIZE_OFF, 0);
     xwr32(p + START_OFF, 0);
@@ -485,7 +505,7 @@ XDFS_API int xdfs_mkdir(const char *path)
     p[USED_OFF] = 1;
     p[TYPE_OFF] = XDFS_T_DIR;
     p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
-    if (xwr(INO_LBA) != XDFS_OK)
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
@@ -498,18 +518,20 @@ XDFS_API int xdfs_delete(const char *path)
         return XDFS_E_MISSING;
     if (type == XDFS_T_DIR) {
         /* refuse to remove a directory that still has entries */
-        if (xrd(INO_LBA) != XDFS_OK)
-            return XDFS_E_IO;
-        for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-            u8 *p = xdfs_sec + i * INO_SZ;
-            if (p[USED_OFF] && p[PARENT_OFF] == (u8)slot)
-                return XDFS_E_NOTEMPTY;
+        for (u32 sc = 0; sc < INO_SECS; sc++) {
+            if (xrd(INO_LBA + sc) != XDFS_OK)
+                return XDFS_E_IO;
+            for (u32 i = 0; i < INO_PER_SEC; i++) {
+                u8 *p = xdfs_sec + i * INO_SZ;
+                if (p[USED_OFF] && p[PARENT_OFF] == (u8)slot)
+                    return XDFS_E_NOTEMPTY;
+            }
         }
     }
-    if (xrd(INO_LBA) != XDFS_OK)
+    if (xrd(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
-    xdfs_sec[slot * INO_SZ + USED_OFF] = 0;
-    if (xwr(INO_LBA) != XDFS_OK)
+    xdfs_sec[xino_off(slot) + USED_OFF] = 0;
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     if (xlookup(path, 0, 0, 0, 0, 0) >= 0)
         return XDFS_E_BADDATA;      /* still visible after delete */
@@ -540,19 +562,19 @@ XDFS_API int xdfs_rename(const char *oldpath, const char *newpath)
         for (;;) {
             if (cur == slot)
                 return XDFS_E_CYCLE;
-            if (xrd(INO_LBA) != XDFS_OK)
+            if (xrd(xino_sec(cur)) != XDFS_OK)
                 return XDFS_E_IO;
-            cur = xdfs_sec[cur * INO_SZ + PARENT_OFF];
+            cur = xdfs_sec[xino_off(cur) + PARENT_OFF];
             if (cur == (u8)XDFS_ROOT || cur < 0)
                 break;
         }
     }
-    if (xrd(INO_LBA) != XDFS_OK)
+    if (xrd(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
-    u8 *p = xdfs_sec + slot * INO_SZ;
+    u8 *p = xdfs_sec + xino_off(slot);
     xname_cpy(p, name);
     p[PARENT_OFF] = dir < 0 ? (u8)XDFS_ROOT : (u8)dir;
-    if (xwr(INO_LBA) != XDFS_OK)
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
@@ -769,15 +791,15 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
     }
 
     /* inode write — the commit point */
-    if (xrd(INO_LBA) != XDFS_OK)
+    if (xrd(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
-    u8 *p = xdfs_sec + slot * INO_SZ;
+    u8 *p = xdfs_sec + xino_off(slot);
     xwr32(p + SIZE_OFF, size + len);
     if (ext)
         xwr32(p + NSEC_OFF, nsec + ext);
     if (n_scat > 0 && ind == 0)
         xwr32(p + IND_OFF, ind_lba_new);
-    if (xwr(INO_LBA) != XDFS_OK)
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
@@ -882,9 +904,9 @@ XDFS_API int xdfs_truncate(const char *path, u32 new_size)
         if (xdfs_sys4(SYS_DWRITE, ind, (u64)xdfs_ind, 0) != 0)
             return XDFS_E_IO;
     }
-    if (xrd(INO_LBA) != XDFS_OK)
+    if (xrd(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
-    u8 *p = xdfs_sec + slot * INO_SZ;
+    u8 *p = xdfs_sec + xino_off(slot);
     xwr32(p + SIZE_OFF, new_size);
     if (new_total <= nsec) {
         /* back inside the direct run: drop the scattered list and
@@ -893,7 +915,7 @@ XDFS_API int xdfs_truncate(const char *path, u32 new_size)
         if (ind)
             xwr32(p + IND_OFF, 0);
     }
-    if (xwr(INO_LBA) != XDFS_OK)
+    if (xwr(xino_sec(slot)) != XDFS_OK)
         return XDFS_E_IO;
     return XDFS_OK;
 }
@@ -923,20 +945,22 @@ XDFS_API void xdfs_fill_pattern(const char *name, u8 *buf, u32 len)
  * else the directory's slot. Directory names get a trailing '/'. */
 static int xlist_dir(u8 parent)
 {
-    if (xrd(INO_LBA) != XDFS_OK)
-        return XDFS_E_IO;
     put_str("[xdfs] directory:");
-    for (u32 i = 0; i < XDFS_MAX_FILES; i++) {
-        u8 *p = xdfs_sec + i * INO_SZ;
-        if (!p[USED_OFF] || p[PARENT_OFF] != parent)
-            continue;
-        put_str(" ");
-        put_str((const char *)(p + NAME_OFF));
-        if (p[TYPE_OFF] == XDFS_T_DIR)
-            put_str("/");
-        put_str("(");
-        put_num(xrd32(p + SIZE_OFF));
-        put_str("B)");
+    for (u32 sc = 0; sc < INO_SECS; sc++) {
+        if (xrd(INO_LBA + sc) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 i = 0; i < INO_PER_SEC; i++) {
+            u8 *p = xdfs_sec + i * INO_SZ;
+            if (!p[USED_OFF] || p[PARENT_OFF] != parent)
+                continue;
+            put_str(" ");
+            put_str((const char *)(p + NAME_OFF));
+            if (p[TYPE_OFF] == XDFS_T_DIR)
+                put_str("/");
+            put_str("(");
+            put_num(xrd32(p + SIZE_OFF));
+            put_str("B)");
+        }
     }
     put_str("\n");
     return XDFS_OK;

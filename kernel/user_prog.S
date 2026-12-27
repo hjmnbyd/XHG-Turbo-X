@@ -214,3 +214,9 @@ user_wc_start:
     .incbin "build/user/wc.elf"
 .globl user_wc_end
 user_wc_end:
+
+.globl user_report_start
+user_report_start:
+    .incbin "build/user/report.elf"
+.globl user_report_end
+user_report_end:

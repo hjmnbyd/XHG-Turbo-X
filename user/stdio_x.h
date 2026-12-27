@@ -43,6 +43,8 @@ typedef struct {
     char path[28];
     u8   dirty;        /* cache differs from the disk copy */
     u8   open;
+    u8   ungot;        /* V0.42: single-char pushback slot */
+    u8   has_ungot;
 } XFILE;
 
 /* ---- bump arena over the program break ---- */
@@ -215,7 +217,10 @@ static int x_fseek(XFILE *f, i64 off, int whence)
 }
 
 static i64 x_ftell(XFILE *f)          { return f->open ? (i64)f->pos : -1; }
-static int x_feof(XFILE *f)           { return !f->open || f->pos >= f->size; }
+static int x_feof(XFILE *f)
+{
+    return !f->open || (f->pos >= f->size && !f->has_ungot);
+}
 
 static int x_fflush(XFILE *f)
 {
@@ -243,21 +248,56 @@ static int x_fexists(const char *path) { return xdfs_stat2(path, 0, 0, 0, 0); }
 
 /* ---- V0.41: char/line input + formatted output ---- */
 
-/* one character, EOF (-1) past the end */
+/* one character, EOF (-1) past the end; a pushed-back char (x_ungetc)
+ * comes back first */
 static int x_fgetc(XFILE *f)
 {
-    if (!f->open || f->pos >= f->size)
+    if (!f->open)
+        return -1;
+    if (f->has_ungot) {
+        f->has_ungot = 0;
+        return f->ungot;
+    }
+    if (f->pos >= f->size)
         return -1;
     return f->buf[f->pos++];
 }
 
+/* V0.42: push back one character (single slot, stdio-style). The next
+ * x_fgetc/x_fgets returns it before any buffered byte. Returns c, or
+ * EOF (-1) on a closed stream. */
+static int x_ungetc(int c, XFILE *f)
+{
+    if (!f->open || c < 0)
+        return -1;
+    f->ungot = (u8)c;
+    f->has_ungot = 1;
+    return c;
+}
+
 /* read one line into dst (at most n-1 chars, '\n' kept, NUL
- * terminated); returns dst, or 0 at EOF with nothing read */
+ * terminated); returns dst, or 0 at EOF with nothing read. A
+ * pushed-back char is consumed first. */
 static char *x_fgets(char *dst, int n, XFILE *f)
 {
-    if (!f->open || n < 1 || f->pos >= f->size)
+    if (!f->open || n < 1)
         return 0;
     u32 i = 0;
+    if (f->has_ungot) {
+        f->has_ungot = 0;
+        dst[i++] = (char)f->ungot;
+        if (f->ungot == '\n' || i >= (u32)n - 1) {
+            dst[i] = 0;
+            return dst;
+        }
+    }
+    if (f->pos >= f->size) {
+        if (i) {
+            dst[i] = 0;
+            return dst;
+        }
+        return 0;
+    }
     while (i < (u32)n - 1 && f->pos < f->size) {
         char c = (char)f->buf[f->pos++];
         dst[i++] = c;
@@ -268,35 +308,55 @@ static char *x_fgets(char *dst, int n, XFILE *f)
     return dst;
 }
 
-/* formatted output to the console: %s %d %u %x %c %%, stdio_x's
- * answer to printf for ring-3 demos (varargs are compiler-provided,
- * no libc involved) */
-static void x_vprintf(const char *fmt, __builtin_va_list ap)
+/* formatted output core (V0.42): f == 0 writes to the console,
+ * otherwise to the file at the current position. Specifiers:
+ * %s %d %u %x %c %%; varargs are compiler-provided, no libc. */
+static void xs_emit(XFILE *f, const char *s)
+{
+    if (f)
+        x_fwrite(s, 1, xstrlen(s), f);
+    else
+        put_str(s);
+}
+
+static void xs_num(XFILE *f, u64 v, int neg)
+{
+    char buf[21];
+    int i = 20;
+    buf[20] = 0;
+    if (!v)
+        buf[--i] = '0';
+    while (v) {
+        buf[--i] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    if (neg)
+        buf[--i] = '-';
+    xs_emit(f, buf + i);
+}
+
+static void xs_vfmt(XFILE *f, const char *fmt, __builtin_va_list ap)
 {
     char c[2];
     c[1] = 0;
     for (u32 k = 0; fmt[k]; k++) {
         if (fmt[k] != '%') {
             c[0] = fmt[k];
-            put_str(c);
+            xs_emit(f, c);
             continue;
         }
         k++;
         switch (fmt[k]) {
         case 's':
-            put_str(__builtin_va_arg(ap, const char *));
+            xs_emit(f, __builtin_va_arg(ap, const char *));
             break;
         case 'd': {
             i64 v = (i64)__builtin_va_arg(ap, int);
-            if (v < 0) {
-                put_str("-");
-                v = -v;
-            }
-            put_num((u64)v);
+            xs_num(f, v < 0 ? (u64)-v : (u64)v, v < 0);
             break;
         }
         case 'u':
-            put_num((u64)__builtin_va_arg(ap, unsigned int));
+            xs_num(f, (u64)__builtin_va_arg(ap, unsigned int), 0);
             break;
         case 'x': {
             u64 v = (u64)__builtin_va_arg(ap, unsigned int);
@@ -307,26 +367,31 @@ static void x_vprintf(const char *fmt, __builtin_va_list ap)
                 v >>= 4;
             }
             hx[8] = 0;
-            put_str(hx);
+            xs_emit(f, hx);
             break;
         }
         case 'c':
             c[0] = (char)__builtin_va_arg(ap, int);
-            put_str(c);
+            xs_emit(f, c);
             c[0] = 0;
             break;
         case '%':
             c[0] = '%';
-            put_str(c);
+            xs_emit(f, c);
             c[0] = 0;
             break;
         default:
             c[0] = fmt[k];
-            put_str(c);
+            xs_emit(f, c);
             c[0] = 0;
             break;
         }
     }
+}
+
+static void x_vprintf(const char *fmt, __builtin_va_list ap)
+{
+    xs_vfmt(0, fmt, ap);
 }
 
 static void x_printf(const char *fmt, ...)
@@ -335,6 +400,26 @@ static void x_printf(const char *fmt, ...)
     __builtin_va_start(ap, fmt);
     x_vprintf(fmt, ap);
     __builtin_va_end(ap);
+}
+
+/* V0.42: the same formatting into an XFILE at the current position.
+ * Bytes land in the whole-file cache and commit on flush/close, like
+ * any other x_fwrite. Returns 0, or -1 on a closed stream. */
+static int x_vfprintf(XFILE *f, const char *fmt, __builtin_va_list ap)
+{
+    if (!f || !f->open)
+        return -1;
+    xs_vfmt(f, fmt, ap);
+    return 0;
+}
+
+static int x_fprintf(XFILE *f, const char *fmt, ...)
+{
+    __builtin_va_list ap;
+    __builtin_va_start(ap, fmt);
+    int r = x_vfprintf(f, fmt, ap);
+    __builtin_va_end(ap);
+    return r;
 }
 
 #endif
