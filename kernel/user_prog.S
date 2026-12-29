@@ -220,3 +220,9 @@ user_report_start:
     .incbin "build/user/report.elf"
 .globl user_report_end
 user_report_end:
+
+.globl user_eofpipe_start
+user_eofpipe_start:
+    .incbin "build/user/eofpipe.elf"
+.globl user_eofpipe_end
+user_eofpipe_end:

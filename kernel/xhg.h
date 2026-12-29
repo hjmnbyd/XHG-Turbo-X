@@ -18,7 +18,7 @@ typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
 #define XHG_VERSION_MINOR 32
-#define XHG_VERSION_STRING "XHG Turbo X V0.43"
+#define XHG_VERSION_STRING "XHG Turbo X V0.44"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -68,7 +68,9 @@ typedef enum {
 #define XHG_SYS_DREAD   34          /* V0.27: disk sector read */
 #define XHG_SYS_DWRITE  35          /* V0.27: disk sector write */
 #define XHG_SYS_PIPE_BIG 36         /* V0.32: big pipe, kmalloc'd ring */
-#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_BIG
+#define XHG_SYS_PIPE_WOPEN 37       /* V0.44: attach a pipe write end */
+#define XHG_SYS_PIPE_WCLOSE 38      /* V0.44: detach a pipe write end */
+#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_WCLOSE
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -144,6 +146,9 @@ i64  pipe_put(i64 id, const u8 *buf, u64 len);   /* -1 on a bad id */
 i64  pipe_get(i64 id, u8 *buf, u64 len);         /* non-blocking; 0 = empty */
 i64  pipe_del(i64 id);                  /* free pipe 1..3, wake readers */
 i64  pipe_read_from(i64 id, u8 *buf, u64 len);   /* gate fast path */
+i64  pipe_wopen(i64 id);                /* V0.44: attach a write end */
+i64  pipe_wclose(i64 id);               /* V0.44: detach a write end */
+int  pipe_write_open(i64 id);           /* V0.44: 0 = EOF on empty read */
 int  task_current_id(void);
 int  task_scheduler_active(void);
 

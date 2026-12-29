@@ -61,6 +61,12 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return (u64)XHG_ENOSYS;          /* handled in the int gate */
     case XHG_SYS_PIPE_DEL:
         return (u64)pipe_del((i64)a1);
+    case XHG_SYS_PIPE_WOPEN:
+        /* V0.44: attach another write end; returns the new refcount */
+        return (u64)pipe_wopen((i64)a1);
+    case XHG_SYS_PIPE_WCLOSE:
+        /* V0.44: detach one write end; returns the remaining count */
+        return (u64)pipe_wclose((i64)a1);
     case XHG_SYS_FDEL:
         return (u64)ramfs_del((const char *)a1);
     case XHG_SYS_ALARM:
@@ -144,10 +150,15 @@ void syscall_int_handler(u64 *frame)
         /* V0.11: blocking read from a named pipe. Same shape as
          * PIPE_RB, but parked per-pipe: only a write to this pipe
          * (or its deletion) wakes the caller. An invalid id returns
-         * -1 instead of parking forever. */
+         * -1 instead of parking forever. V0.44: with every write end
+         * closed, an empty pipe returns 0 (EOF) instead of parking. */
         i64 n = pipe_read_from((i64)a1, (u8 *)a2, a3);
         if (n != 0) {                    /* data or error */
             frame[14] = (u64)n;
+            return;
+        }
+        if (!pipe_write_open((i64)a1)) { /* EOF: all writers gone */
+            frame[14] = 0;
             return;
         }
         frame[14] = (u64)task_block_current(frame, (int)a1);

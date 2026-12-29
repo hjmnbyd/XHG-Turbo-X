@@ -90,10 +90,15 @@ struct pipe {
     u32 head, tail;
     u32 cap;              /* buffer size; usable = cap - 1 */
     u8 *buf;
+    /* V0.44: write-end refcount. Creation counts as one write end
+     * (the creator's), so nothing changes until someone calls
+     * PIPE_WCLOSE. When the count reaches 0, an empty pipe reads 0
+     * (EOF) instead of parking forever — classic pipe semantics. */
+    u32 wopen;
 };
 static u8 pipe_small_buf[PIPE_BIG_FIRST][PIPE_CAP];
 static struct pipe pipes[PIPE_COUNT] = {
-    { .used = 1, .cap = PIPE_CAP, .buf = pipe_small_buf[0] }
+    { .used = 1, .cap = PIPE_CAP, .buf = pipe_small_buf[0], .wopen = 1 }
 };
 
 /* V0.32: fresh pipe table for every tasks/runbg run — big-pipe blocks
@@ -106,6 +111,7 @@ static void pipes_reset(void)
         pipes[i].used = (i == 0);
         pipes[i].head = 0;
         pipes[i].tail = 0;
+        pipes[i].wopen = (i == 0) ? 1u : 0u;   /* V0.44 */
         if (i < PIPE_BIG_FIRST) {
             pipes[i].cap = PIPE_CAP;
             pipes[i].buf = pipe_small_buf[i];
@@ -666,6 +672,7 @@ i64 pipe_new(void)
             pipes[i].tail = 0;
             pipes[i].cap = PIPE_CAP;
             pipes[i].buf = pipe_small_buf[i];
+            pipes[i].wopen = 1;                /* V0.44: creator holds one */
             return (i64)i;
         }
     }
@@ -691,6 +698,7 @@ i64 pipe_big(i64 cap_req)
         pipes[i].tail = 0;
         pipes[i].cap = (u32)cap_req;
         pipes[i].buf = buf;
+        pipes[i].wopen = 1;                /* V0.44: creator holds one */
         return (i64)i;
     }
     return -1;                         /* no free big slot */
@@ -706,6 +714,7 @@ i64 pipe_del(i64 id)
     pipes[id].used = 0;
     pipes[id].head = 0;
     pipes[id].tail = 0;
+    pipes[id].wopen = 0;
     if (id >= PIPE_BIG_FIRST && pipes[id].buf) {
         kfree(pipes[id].buf);
         pipes[id].buf = 0;
@@ -715,6 +724,45 @@ i64 pipe_del(i64 id)
         if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
             tasks[i].blocked_pipe = -1;
     return 0;
+}
+
+/* ---- V0.44: pipe write-end tracking / EOF semantics ---- */
+
+/* Attach another write end to pipe id (the creator already holds one).
+ * Returns the new refcount, -1 on an invalid id. Pipe 0 is the legacy
+ * global pipe and has no endpoint management. */
+i64 pipe_wopen(i64 id)
+{
+    if (id <= 0 || id >= PIPE_COUNT || !pipes[id].used)
+        return -1;
+    return (i64)++pipes[id].wopen;
+}
+
+/* Detach one write end. When the count hits 0, parked readers wake and
+ * (after draining any buffered data) see EOF: an empty pipe reads 0
+ * instead of parking. Returns the remaining refcount, -1 on an invalid
+ * id or when the count is already 0. Pipe 0 is excluded as above. */
+i64 pipe_wclose(i64 id)
+{
+    if (id <= 0 || id >= PIPE_COUNT || !pipes[id].used)
+        return -1;
+    if (pipes[id].wopen == 0)
+        return -1;
+    pipes[id].wopen--;
+    if (pipes[id].wopen == 0)
+        for (int i = 0; i < TASK_MAX; i++)
+            if (tasks[i].alive && tasks[i].blocked_pipe == (int)id)
+                tasks[i].blocked_pipe = -1;   /* retry sees EOF */
+    return (i64)pipes[id].wopen;
+}
+
+/* 1 while at least one write end is open; 0 means a read on an empty
+ * pipe must return EOF (0) rather than block. */
+int pipe_write_open(i64 id)
+{
+    if (!pipe_valid(id))
+        return 1;                     /* invalid ids error out elsewhere */
+    return pipes[id].wopen != 0;
 }
 
 /* Write into pipe id; wakes only that pipe's parked readers.
