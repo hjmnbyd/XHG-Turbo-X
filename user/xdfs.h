@@ -3,14 +3,14 @@
  * reusable header any ring-3 program can #include. Built directly on
  * the block device syscalls (DREAD=34 / DWRITE=35), no kernel changes.
  *
- * Layout (XDFS v5 — directories, V0.39 superblock relocation):
- *   LBA 638  superblock: magic "XDFS" + u32 version (6)
- *   LBA 639-640  inode area (v6): 32 slots x 32 bytes
+ * Layout (XDFS v7 — V0.45 superblock relocation, kernel window doubled):
+ *   LBA 1278  superblock: magic "XDFS" + u32 version (7)
+ *   LBA 1279-1280  inode area (v6): 32 slots x 32 bytes
  *            {name[12]; u32 size; u32 start; u32 nsec; u8 used;
  *             u32 ind; u8 type; u8 parent}
  *            type = XDFS_T_FILE or XDFS_T_DIR; parent = parent
  *            directory's slot (XDFS_ROOT for root entries).
- *   [641,2880) data area.
+ *   [1281,2880) data area.
  *   Directories occupy no data sectors: membership is derived from
  *   the parent pointers alone, so the occupancy logic is unchanged.
  *   Small files (<= 64 sectors): one contiguous run, exactly like v2.
@@ -54,11 +54,11 @@ typedef long i64;
 #define XDFS_E_NOTEMPTY (-9) /* delete: directory still has entries */
 #define XDFS_E_CYCLE (-10)   /* rename: directory moved into itself */
 
-#define SB_LBA      638
-#define INO_LBA     639
-#define INO_SECS    2              /* v6: inode area is LBA 639..640 */
+#define SB_LBA      1278           /* v7: kernel window doubled (V0.45) */
+#define INO_LBA     1279
+#define INO_SECS    2              /* inode area is LBA 1279..1280 */
 #define INO_PER_SEC 16
-#define DATA0       641
+#define DATA0       1281
 #define DATA_END    2880
 #define XDFS_MAX_FILES   (INO_SECS * INO_PER_SEC)   /* 32 slots since v6 */
 #define XDFS_MAX_SECTORS 64      /* direct run cap */
@@ -272,7 +272,7 @@ XDFS_API int xdfs_probe(void)
         return XDFS_E_IO;
     return (xdfs_sec[0] == 'X' && xdfs_sec[1] == 'D' &&
             xdfs_sec[2] == 'F' && xdfs_sec[3] == 'S' &&
-            xrd32(xdfs_sec + 4) == 6) ? 0 : 1;
+            xrd32(xdfs_sec + 4) == 7) ? 0 : 1;
 }
 
 XDFS_API int xdfs_format(void)
@@ -284,7 +284,7 @@ XDFS_API int xdfs_format(void)
             return XDFS_E_IO;
     }
     xdfs_sec[0] = 'X'; xdfs_sec[1] = 'D'; xdfs_sec[2] = 'F'; xdfs_sec[3] = 'S';
-    xwr32(xdfs_sec + 4, 6);          /* version 6 */
+    xwr32(xdfs_sec + 4, 7);          /* version 7 */
     return xwr(SB_LBA);
 }
 

@@ -48,12 +48,12 @@ if [ "$BEND" -gt $((0x4500000)) ]; then
     exit 1
 fi
 
-# V0.39 boot-chain gate: the kernel file lives at disk LBA 9..637 (the
-# XDFS superblock moved to LBA 638 in V0.39) and loads at RAM
-# 0x9000..0x57BFF (the fine page tables live at 0x60000). 629 sectors
-# = 322048 bytes.
-if [ "$KBYTES" -gt 322048 ]; then
-    echo "error: kernel.bin=$KBYTES exceeds the boot-chain limit 322048 bytes (disk LBA 9..637, RAM 0x9000..0x57BFF)"
+# V0.45 boot-chain gate: the kernel file lives at disk LBA 9..1277 (the
+# XDFS superblock moved to LBA 1278 in V0.45) and loads at RAM
+# 0x9000..0x9BFFF (the fine page tables live at 0x9C000). The RAM side
+# binds: 1176 sectors = 602112 bytes (disk side allows 1269 sectors).
+if [ "$KBYTES" -gt 602112 ]; then
+    echo "error: kernel.bin=$KBYTES exceeds the boot-chain limit 602112 bytes (RAM LBA 9..1184 -> 0x9000..0x9BFFF; disk side LBA 9..1277)"
     exit 1
 fi
 
