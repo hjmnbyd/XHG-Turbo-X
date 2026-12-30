@@ -1,5 +1,6 @@
-/* XHG Turbo X V0.46 — write-combining benchmark demo (lingguang rewrite).
- * Exercises the V0.46 XDFS write-performance paths: chunked
+/* XHG Turbo X V0.47 — write/read-combining benchmark demo (lingguang rewrite).
+ * Exercises the V0.46 XDFS write-performance paths and the V0.47
+ * chunked-read paths: chunked
  * multi-sector writes (one FLUSH per XDFS_WCHUNK sectors instead of
  * one per sector), the merged tail (patched tail sector + first
  * extension sectors in one command) and the scattered fallback.
@@ -81,8 +82,13 @@ void _start(u64 id)
         put_str("[bench] create 65536B in ");
         put_num(t1 - t0);
         put_str(" ticks (chunked multi-sector)\n");
+        t0 = ticks();
         if (xdfs_verify("bench.bin", big_buf, B_LEN) != XDFS_OK)
             nf(11);
+        t1 = ticks();
+        put_str("[bench] verify 65536B in ");
+        put_num(t1 - t0);
+        put_str(" ticks (chunked reads)\n");
 
         /* phase 2: 100 appends of 333B — every one patches a tail
          * sector and extends the run (merged tail), timed */
@@ -99,8 +105,13 @@ void _start(u64 id)
         put_str("[bench] append 100x333B to 33400B in ");
         put_num(t1 - t0);
         put_str(" ticks (merged tail + chunks)\n");
+        t0 = ticks();
         if (xdfs_verify("bench2.bin", pat, A_TOTAL) != XDFS_OK)
             nf(14);
+        t1 = ticks();
+        put_str("[bench] verify 33400B in ");
+        put_num(t1 - t0);
+        put_str(" ticks (chunked reads)\n");
         put_str("[bench] build: both files verified byte-for-byte\n");
         put_str("[bench] ok: write-combining verified\n");
         return;

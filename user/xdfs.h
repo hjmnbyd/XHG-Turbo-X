@@ -124,6 +124,12 @@ static u8 xdfs_ind[512];
 #define XDFS_WCHUNK 8
 static u8 xdfs_wst[XDFS_WCHUNK * 512];
 
+/* V0.47: read staging buffer for verify. Whole-sector chunks are read
+ * here before the byte-for-byte comparison (verify cannot read straight
+ * into the caller's buffer — it holds the expected content). */
+#define XDFS_RCHUNK XDFS_WCHUNK
+static u8 xdfs_rst[XDFS_RCHUNK * 512];
+
 /* v6: slot -> its sector and in-sector byte offset. A scan leaves the
  * slot's own sector in xdfs_sec, indexed by slot % INO_PER_SEC. */
 static u32 xino_sec(u32 slot)        { return INO_LBA + slot / INO_PER_SEC; }
@@ -642,7 +648,13 @@ static int xsec_lba(u32 b, u32 start, u32 nsec, u32 ind, u32 *lba)
     return XDFS_OK;
 }
 
-/* read the whole file into buf (max bytes); returns file size */
+/* read the whole file into buf (max bytes); returns file size.
+ * V0.47: whole-sector spans inside the direct run go out as chunked
+ * multi-sector reads straight into the caller's buffer (it is safe —
+ * those spans end at or before size); scattered sectors and the
+ * partial tail sector keep the per-sector path (the tail must go
+ * through the staging sector: the caller's buffer may end exactly at
+ * size, so a full-sector read would run past its end). */
 XDFS_API int xdfs_read(const char *name, u8 *buf, u32 max)
 {
     u32 size, start, nsec, ind;
@@ -652,8 +664,24 @@ XDFS_API int xdfs_read(const char *name, u8 *buf, u32 max)
     if (size > max)
         return XDFS_E_RANGE;
     u32 total = (size + 511) / 512;
-    for (u32 b = 0; b < total; b++) {
+    u32 b = 0;
+    while (b < total) {
         u32 lba;
+        if (b < nsec && (b + 1) * 512 <= size) {
+            /* whole sectors inside the direct run: chunk them */
+            u32 n = nsec - b;
+            if (n > XDFS_RCHUNK)
+                n = XDFS_RCHUNK;
+            while (n > 0 && (b + n) * 512 > size)
+                n--;
+            r = xsec_lba(b, start, nsec, ind, &lba);
+            if (r != XDFS_OK)
+                return r;
+            if (xrdn(lba, buf + b * 512, n) != XDFS_OK)
+                return XDFS_E_IO;
+            b += n;
+            continue;
+        }
         r = xsec_lba(b, start, nsec, ind, &lba);
         if (r != XDFS_OK)
             return r;
@@ -664,6 +692,7 @@ XDFS_API int xdfs_read(const char *name, u8 *buf, u32 max)
             if (off < size)
                 buf[off] = xdfs_sec[k];
         }
+        b++;
     }
     return (int)size;
 }
@@ -682,8 +711,28 @@ XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
      * forced an early scattered tail — only bound it above */
     if (nsec > total || (total > nsec && !ind))
         return XDFS_E_BADDATA;
-    for (u32 b = 0; b < total; b++) {
+    u32 b = 0;
+    while (b < total) {
         u32 lba;
+        if (b < nsec && (b + 1) * 512 <= len) {
+            /* whole sectors inside the direct run: chunked reads into
+             * the staging buffer, then one byte-for-byte pass */
+            u32 n = nsec - b;
+            if (n > XDFS_RCHUNK)
+                n = XDFS_RCHUNK;
+            while (n > 0 && (b + n) * 512 > len)
+                n--;
+            r = xsec_lba(b, start, nsec, ind, &lba);
+            if (r != XDFS_OK)
+                return r;
+            if (xrdn(lba, xdfs_rst, n) != XDFS_OK)
+                return XDFS_E_IO;
+            for (u32 k = 0; k < n * 512; k++)
+                if (data[b * 512 + k] != xdfs_rst[k])
+                    return XDFS_E_BADDATA;
+            b += n;
+            continue;
+        }
         r = xsec_lba(b, start, nsec, ind, &lba);
         if (r != XDFS_OK)
             return r;
@@ -692,6 +741,7 @@ XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
         for (u32 k = 0; k < 512 && b * 512 + k < len; k++)
             if (data[b * 512 + k] != xdfs_sec[k])
                 return XDFS_E_BADDATA;
+        b++;
     }
     return XDFS_OK;
 }
