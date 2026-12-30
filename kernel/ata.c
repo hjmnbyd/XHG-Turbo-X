@@ -87,46 +87,72 @@ static int ata_wait_drq(void)
     return -1;
 }
 
-static void ata_setup_lba(u32 lba)
+static void ata_setup_lba_n(u32 lba, u32 n)
 {
     outb(ATA_DRIVE, 0xE0 | ((lba >> 24) & 0x0F));
-    outb(ATA_SECCOUNT, 1);
+    outb(ATA_SECCOUNT, n & 0xFF);
     outb(ATA_LBA_LO, lba & 0xFF);
     outb(ATA_LBA_MID, (lba >> 8) & 0xFF);
     outb(ATA_LBA_HI, (lba >> 16) & 0xFF);
 }
 
+static void ata_setup_lba(u32 lba)
+{
+    ata_setup_lba_n(lba, 1);
+}
+
 i64 ata_read_sector(u32 lba, u8 *buf)
 {
-    if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
-        return -1;
-    cur_lba = lba; cur_op = "rd"; cur_step = "pre";
-    if (ata_wait_not_busy() != 0)
-        return -1; cur_step = "drq";
-    ata_setup_lba(lba);
-    outb(ATA_STATUS, ATA_CMD_READ);
-    if (ata_wait_drq() != 0)
-        return -1;
-    insw_rep(ATA_DATA, buf, 256);
-    return 0;
+    return ata_read_sectors(lba, buf, 1);
 }
 
 i64 ata_write_sector(u32 lba, const u8 *buf)
 {
-    if (buf == 0 || lba < DATA_LBA || lba >= SECTOR_COUNT)
+    return ata_write_sectors(lba, buf, 1);
+}
+
+/* V0.46: multi-sector transfer. One command carries up to 255
+ * consecutive sectors; the write path issues a single FLUSH for the
+ * whole batch instead of one per sector (the old per-sector flush was
+ * the dominant cost of every XDFS write). The caller must guarantee
+ * the buffer holds n*512 bytes and the LBAs are contiguous. */
+i64 ata_read_sectors(u32 lba, u8 *buf, u32 n)
+{
+    if (buf == 0 || n == 0 || n > 255 ||
+        lba < DATA_LBA || lba + n > SECTOR_COUNT)
         return -1;
-    cur_lba = lba; cur_op = "wr"; cur_step = "pre";
+    cur_lba = lba; cur_op = "rdn"; cur_step = "pre";
     if (ata_wait_not_busy() != 0)
         return -1;
-    ata_setup_lba(lba);
-    outb(ATA_STATUS, ATA_CMD_WRITE);
-    cur_step = "drq";
-    if (ata_wait_drq() != 0)
+    ata_setup_lba_n(lba, n);
+    outb(ATA_STATUS, ATA_CMD_READ);
+    for (u32 s = 0; s < n; s++) {
+        cur_step = "drq";
+        if (ata_wait_drq() != 0)
+            return -1;
+        insw_rep(ATA_DATA, buf + (u32)s * 512, 256);
+    }
+    return 0;
+}
+
+i64 ata_write_sectors(u32 lba, const u8 *buf, u32 n)
+{
+    if (buf == 0 || n == 0 || n > 255 ||
+        lba < DATA_LBA || lba + n > SECTOR_COUNT)
         return -1;
-    outsw_rep(ATA_DATA, buf, 256);
-    /* the device raises BSY while it finishes the write — wait for it
-     * before issuing FLUSH, or the command lands while BSY and the
-     * next transfer sees ERR (bit back-to-back writes) */
+    cur_lba = lba; cur_op = "wrn"; cur_step = "pre";
+    if (ata_wait_not_busy() != 0)
+        return -1;
+    ata_setup_lba_n(lba, n);
+    outb(ATA_STATUS, ATA_CMD_WRITE);
+    for (u32 s = 0; s < n; s++) {
+        cur_step = "drq";
+        if (ata_wait_drq() != 0)
+            return -1;
+        outsw_rep(ATA_DATA, buf + (u32)s * 512, 256);
+    }
+    /* the device raises BSY while it finishes the batch — wait for it
+     * before the single FLUSH, exactly like the single-sector path */
     cur_step = "post";
     if (ata_wait_not_busy() != 0)
         return -1;

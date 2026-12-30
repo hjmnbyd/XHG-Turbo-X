@@ -226,3 +226,9 @@ user_eofpipe_start:
     .incbin "build/user/eofpipe.elf"
 .globl user_eofpipe_end
 user_eofpipe_end:
+
+.globl user_bench_start
+user_bench_start:
+    .incbin "build/user/bench.elf"
+.globl user_bench_end
+user_bench_end:

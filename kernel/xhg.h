@@ -18,7 +18,7 @@ typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
 #define XHG_VERSION_MINOR 32
-#define XHG_VERSION_STRING "XHG Turbo X V0.45"
+#define XHG_VERSION_STRING "XHG Turbo X V0.46"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -70,7 +70,9 @@ typedef enum {
 #define XHG_SYS_PIPE_BIG 36         /* V0.32: big pipe, kmalloc'd ring */
 #define XHG_SYS_PIPE_WOPEN 37       /* V0.44: attach a pipe write end */
 #define XHG_SYS_PIPE_WCLOSE 38      /* V0.44: detach a pipe write end */
-#define XHG_SYS_NR_MAX  XHG_SYS_PIPE_WCLOSE
+#define XHG_SYS_DREADS  39          /* V0.46: multi-sector disk read */
+#define XHG_SYS_DWRITES 40          /* V0.46: multi-sector disk write */
+#define XHG_SYS_NR_MAX  XHG_SYS_DWRITES
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -163,6 +165,8 @@ i64  task_nice(i64 prio);
 i64  task_schedstat(u64 *out);   /* V0.25 */
 i64  ata_read_sector(u32 lba, u8 *buf);      /* V0.27 */
 i64  ata_write_sector(u32 lba, const u8 *buf); /* V0.27 */
+i64  ata_read_sectors(u32 lba, u8 *buf, u32 n);   /* V0.46 */
+i64  ata_write_sectors(u32 lba, const u8 *buf, u32 n); /* V0.46 */
 i64  ramfs_mkdir(const char *path);          /* V0.26 */
 i64  ramfs_list(const char *dir, void *buf, u64 max); /* V0.26 */
 

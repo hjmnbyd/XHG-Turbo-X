@@ -41,6 +41,8 @@ typedef long i64;
 #define SYS_WRITE  2
 #define SYS_DREAD  34
 #define SYS_DWRITE 35
+#define SYS_DREADS  39           /* V0.46: multi-sector read */
+#define SYS_DWRITES 40           /* V0.46: multi-sector write */
 
 #define XDFS_OK         0
 #define XDFS_E_IO     (-1)   /* block device read/write failed */
@@ -116,6 +118,12 @@ XDFS_API void put_num(u64 v)
 static u8 xdfs_sec[512];
 static u8 xdfs_ind[512];
 
+/* V0.46: write-combining staging buffer. Whole-sector runs are
+ * composed here and pushed with one multi-sector command (one FLUSH
+ * per XDFS_WCHUNK sectors instead of one per sector). */
+#define XDFS_WCHUNK 8
+static u8 xdfs_wst[XDFS_WCHUNK * 512];
+
 /* v6: slot -> its sector and in-sector byte offset. A scan leaves the
  * slot's own sector in xdfs_sec, indexed by slot % INO_PER_SEC. */
 static u32 xino_sec(u32 slot)        { return INO_LBA + slot / INO_PER_SEC; }
@@ -136,6 +144,20 @@ XDFS_API int xrd(u32 lba)
 XDFS_API int xwr(u32 lba)
 {
     return xdfs_sys4(SYS_DWRITE, lba, (u64)xdfs_sec, 0) == 0
+        ? XDFS_OK : XDFS_E_IO;
+}
+
+/* V0.46: multi-sector variants. The caller guarantees the buffer is
+ * n*512 bytes and the n LBAs are physically contiguous. */
+XDFS_API int xrdn(u32 lba, u8 *buf, u32 n)
+{
+    return xdfs_sys4(SYS_DREADS, lba, (u64)buf, n) == 0
+        ? XDFS_OK : XDFS_E_IO;
+}
+
+XDFS_API int xwrn(u32 lba, const u8 *buf, u32 n)
+{
+    return xdfs_sys4(SYS_DWRITES, lba, (u64)buf, n) == 0
         ? XDFS_OK : XDFS_E_IO;
 }
 
@@ -424,14 +446,25 @@ XDFS_API int xdfs_create(const char *path, const u8 *data, u32 len)
     if (slot < 0)
         return XDFS_E_NOSLOT;
 
-    /* direct run */
-    for (u32 b = 0; b < dsec; b++) {
-        for (u32 k = 0; k < 512; k++) {
-            u32 off = b * 512 + k;
-            xdfs_sec[k] = off < len ? data[off] : 0;
+    /* direct run: chunked multi-sector writes (V0.46) — full chunks
+     * go straight from the caller's buffer, the tail chunk is staged
+     * with zero padding past len; one FLUSH per chunk */
+    for (u32 b = 0; b < dsec; ) {
+        u32 n = dsec - b;
+        if (n > XDFS_WCHUNK)
+            n = XDFS_WCHUNK;
+        if ((b + n) * 512 <= len) {
+            if (xwrn(start + b, data + b * 512, n) != XDFS_OK)
+                return XDFS_E_IO;
+        } else {
+            for (u32 k = 0; k < n * 512; k++) {
+                u32 off = b * 512 + k;
+                xdfs_wst[k] = off < len ? data[off] : 0;
+            }
+            if (xwrn(start + b, xdfs_wst, n) != XDFS_OK)
+                return XDFS_E_IO;
         }
-        if (xwr(start + b) != XDFS_OK)
-            return XDFS_E_IO;
+        b += n;
     }
     /* scattered tail + indirect block */
     if (has_ind) {
@@ -645,8 +678,9 @@ XDFS_API int xdfs_verify(const char *name, const u8 *data, u32 len)
     if (size != len)
         return XDFS_E_BADDATA;
     u32 total = (len + 511) / 512;
-    u32 dsec = total > XDFS_MAX_SECTORS ? XDFS_MAX_SECTORS : total;
-    if (nsec != dsec || (total > dsec && !ind))
+    /* the direct run may be shorter than the file when fragmentation
+     * forced an early scattered tail — only bound it above */
+    if (nsec > total || (total > nsec && !ind))
         return XDFS_E_BADDATA;
     for (u32 b = 0; b < total; b++) {
         u32 lba;
@@ -697,20 +731,6 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
     if (r != XDFS_OK)
         return r;
 
-    /* patch the tail of the last partial sector */
-    if (patch) {
-        u32 lba;
-        r = xsec_lba(cur_total - 1, start, nsec, ind, &lba);
-        if (r != XDFS_OK)
-            return r;
-        if (xrd(lba) != XDFS_OK)
-            return XDFS_E_IO;
-        for (u32 k = 0; k < patch; k++)
-            xdfs_sec[tail_off + k] = data[k];
-        if (xwr(lba) != XDFS_OK)
-            return XDFS_E_IO;
-    }
-
     /* plan the new whole sectors: extend the direct run only while
      * the file has no scattered tail and the run is free */
     u32 n_new = new_total - cur_total;
@@ -758,14 +778,69 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
         }
     }
 
-    /* allocate and write the new whole sectors */
+    /* V0.46 merged tail: when the patched tail sector is the last
+     * sector of the direct run and the run is being extended, the
+     * tail and the first extension sectors are physically
+     * contiguous — compose them into one multi-sector write instead
+     * of a lone read-modify-write round trip. */
+    u32 j = 0;
+    if (patch && ext && cur_total == nsec) {
+        u32 tail_lba = start + cur_total - 1;
+        u32 n = ext + 1;
+        if (n > XDFS_WCHUNK)
+            n = XDFS_WCHUNK;
+        if (xrd(tail_lba) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 k = 0; k < 512; k++)
+            xdfs_wst[k] = xdfs_sec[k];
+        for (u32 k = 0; k < patch; k++)
+            xdfs_wst[tail_off + k] = data[k];
+        for (u32 k = 512; k < n * 512; k++) {
+            u32 doff = patch + (k - 512);
+            xdfs_wst[k] = doff < len ? data[doff] : 0;
+        }
+        if (xwrn(tail_lba, xdfs_wst, n) != XDFS_OK)
+            return XDFS_E_IO;
+        j = n - 1;
+    } else if (patch) {
+        u32 lba;
+        r = xsec_lba(cur_total - 1, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (xrd(lba) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 k = 0; k < patch; k++)
+            xdfs_sec[tail_off + k] = data[k];
+        if (xwr(lba) != XDFS_OK)
+            return XDFS_E_IO;
+    }
+
+
+    /* allocate and write the new whole sectors: extension sectors go
+     * out in chunked multi-sector writes (V0.46, full chunks straight
+     * from the caller's buffer), scattered sectors stay one per
+     * allocation as before */
     u32 scat_base = ind ? cur_total - nsec : 0;
-    for (u32 j = 0; j < n_new; j++) {
+    while (j < n_new) {
         u32 b = cur_total + j;
         u32 lba;
         if (j < ext) {
+            u32 n = ext - j;
+            if (n > XDFS_WCHUNK)
+                n = XDFS_WCHUNK;
             lba = start + b;
-            occ_set(lba);
+            if (patch + (j + n) * 512 <= len) {
+                if (xwrn(lba, data + patch + j * 512, n) != XDFS_OK)
+                    return XDFS_E_IO;
+            } else {
+                for (u32 q = 0; q < n * 512; q++) {
+                    u32 doff = patch + j * 512 + q;
+                    xdfs_wst[q] = doff < len ? data[doff] : 0;
+                }
+                if (xwrn(lba, xdfs_wst, n) != XDFS_OK)
+                    return XDFS_E_IO;
+            }
+            j += n;
         } else {
             r = xalloc_one(&lba);
             if (r != XDFS_OK)
@@ -773,13 +848,14 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
             u32 k = scat_base + (j - ext);
             xdfs_ind[k * 2] = (u8)lba;
             xdfs_ind[k * 2 + 1] = (u8)(lba >> 8);
+            for (u32 q = 0; q < 512; q++) {
+                u32 doff = patch + j * 512 + q;
+                xdfs_sec[q] = doff < len ? data[doff] : 0;
+            }
+            if (xwr(lba) != XDFS_OK)
+                return XDFS_E_IO;
+            j++;
         }
-        for (u32 q = 0; q < 512; q++) {
-            u32 doff = patch + j * 512 + q;
-            xdfs_sec[q] = doff < len ? data[doff] : 0;
-        }
-        if (xwr(lba) != XDFS_OK)
-            return XDFS_E_IO;
     }
 
     /* indirect block update (before the inode commit) */
@@ -811,7 +887,10 @@ XDFS_API int xdfs_append(const char *path, const u8 *data, u32 len)
  * written directly, a partial sector is read, patched and written
  * back. Each sector is its own commit; a failed multi-sector write
  * may leave earlier sectors updated (like real filesystems, no
- * multi-sector transaction). */
+ * multi-sector transaction).
+ * V0.46: whole-sector spans inside the direct run go out as chunked
+ * multi-sector writes (one FLUSH per chunk); partial head/tail
+ * sectors and scattered sectors keep the per-sector paths. */
 XDFS_API int xdfs_write(const char *path, u32 off, const u8 *data, u32 len)
 {
     u32 size, start, nsec, ind;
@@ -827,7 +906,8 @@ XDFS_API int xdfs_write(const char *path, u32 off, const u8 *data, u32 len)
         return XDFS_E_RANGE;
 
     u32 b = off >> 9, o = off & 511u;
-    while (len > 0) {
+    /* leading partial sector: read-modify-write (unchanged) */
+    if (o != 0 && len > 0) {
         u32 lba;
         int r = xsec_lba(b, start, nsec, ind, &lba);
         if (r != XDFS_OK)
@@ -835,21 +915,57 @@ XDFS_API int xdfs_write(const char *path, u32 off, const u8 *data, u32 len)
         u32 c = 512 - o;
         if (c > len)
             c = len;
-        if (c == 512 && o == 0) {
-            for (u32 k = 0; k < 512; k++)
-                xdfs_sec[k] = data[k];
-        } else {
-            if (xrd(lba) != XDFS_OK)
-                return XDFS_E_IO;
-            for (u32 k = 0; k < c; k++)
-                xdfs_sec[o + k] = data[k];
-        }
+        if (xrd(lba) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 k = 0; k < c; k++)
+            xdfs_sec[o + k] = data[k];
         if (xwr(lba) != XDFS_OK)
             return XDFS_E_IO;
         data += c;
         len -= c;
         b++;
-        o = 0;
+    }
+    /* whole-sector span: chunked multi-sector writes while the mapping
+     * stays inside the contiguous direct run (V0.46); scattered
+     * sectors fall back to one-per-sector writes */
+    u32 whole = len / 512;
+    while (whole > 0) {
+        u32 n = whole;
+        if (n > XDFS_WCHUNK)
+            n = XDFS_WCHUNK;
+        if (b + n > nsec)
+            n = nsec > b ? nsec - b : 0;
+        u32 lba;
+        int r = xsec_lba(b, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (n == 0) {
+            for (u32 k = 0; k < 512; k++)
+                xdfs_sec[k] = data[k];
+            if (xwr(lba) != XDFS_OK)
+                return XDFS_E_IO;
+            n = 1;
+        } else {
+            if (xwrn(lba, data, n) != XDFS_OK)
+                return XDFS_E_IO;
+        }
+        data += n * 512;
+        len -= n * 512;
+        b += n;
+        whole = len / 512;
+    }
+    /* trailing partial sector: read-modify-write (unchanged) */
+    if (len > 0) {
+        u32 lba;
+        int r = xsec_lba(b, start, nsec, ind, &lba);
+        if (r != XDFS_OK)
+            return r;
+        if (xrd(lba) != XDFS_OK)
+            return XDFS_E_IO;
+        for (u32 k = 0; k < len; k++)
+            xdfs_sec[k] = data[k];
+        if (xwr(lba) != XDFS_OK)
+            return XDFS_E_IO;
     }
     return XDFS_OK;
 }

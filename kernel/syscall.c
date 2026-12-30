@@ -83,6 +83,11 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
         return (u64)ata_read_sector((u32)a1, (u8 *)a2);
     case XHG_SYS_DWRITE:
         return (u64)ata_write_sector((u32)a1, (const u8 *)a2);
+    case XHG_SYS_DREADS:
+        /* V0.46: n consecutive sectors in one command */
+        return (u64)ata_read_sectors((u32)a1, (u8 *)a2, (u32)a3);
+    case XHG_SYS_DWRITES:
+        return (u64)ata_write_sectors((u32)a1, (const u8 *)a2, (u32)a3);
     case XHG_SYS_FBINFO:
         /* a1 = user pointer to 4 u64s: w/h/pitch/phys-addr */
         if (a1 == 0)
