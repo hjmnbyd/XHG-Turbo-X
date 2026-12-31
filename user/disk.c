@@ -1,9 +1,17 @@
-/* XHG Turbo X V0.27 — disk block device demo (lingguang rewrite).
+/* XHG Turbo X V0.48 — disk block device demo (lingguang rewrite).
  * Uses DWRITE=35 / DREAD=34 on the primary ATA master: writes a
  * pattern to four data sectors, reads them back byte-for-byte,
  * rewrites one sector and verifies the change, and checks that
  * out-of-range LBAs (below the data area, past the disk end) are
  * rejected. Exit 7 on success, fail codes 1-5 otherwise.
+ *
+ * V0.48: the four test sectors moved from LBA 600 to the top of
+ * the data area (LBA 2860-2863): the kernel image has grown past
+ * LBA 600, and the old bare write clobbered the on-disk kernel
+ * tail, breaking the second boot of a regression run. The demo
+ * now saves the original contents of all four sectors first and
+ * restores them before exiting, so the run leaves no persistent
+ * damage even if the sectors are ever allocated to a file.
  */
 typedef unsigned long u64;
 typedef unsigned int u32;
@@ -56,15 +64,23 @@ static void fail(u64 code)
     sys4(SYS_EXIT, code, 0, 0);
 }
 
-#define BASE_LBA 600
+#define BASE_LBA 2860
 
 static u8 wbuf[512];
 static u8 rbuf[512];
+static u8 obuf[4][512];         /* original contents, restored on exit */
 
 void _start(u64 id) __attribute__((section(".text.start")));
 void _start(u64 id)
 {
     (void)id;
+
+    /* save the original contents of the four test sectors so the
+     * demo can restore them before exiting */
+    for (u32 i = 0; i < 4; i++) {
+        if (sys4(SYS_DREAD, BASE_LBA + i, (u64)obuf[i], 0) != 0)
+            fail(5);
+    }
 
     /* fill a recognizable pattern and write it sector by sector:
      * sector i, byte k -> i*7+k */
@@ -74,7 +90,7 @@ void _start(u64 id)
         if (sys4(SYS_DWRITE, BASE_LBA + i, (u64)wbuf, 0) != 0)
             fail(1);
     }
-    put_str("[disk] four sectors written at LBA 600\n");
+    put_str("[disk] four sectors written at LBA 2860\n");
 
     /* read back and verify byte-for-byte: rebuild the expected
      * pattern for sector i before each compare (wbuf still holds
@@ -135,6 +151,13 @@ void _start(u64 id)
     if (sys4(SYS_DWRITE, 3000, (u64)wbuf, 0) == 0)
             fail(4);
     put_str("[disk] reserved and out-of-range LBAs rejected\n");
+
+    /* restore the original contents of the four test sectors */
+    for (u32 i = 0; i < 4; i++) {
+        if (sys4(SYS_DWRITE, BASE_LBA + i, (u64)obuf[i], 0) != 0)
+            fail(6);
+    }
+    put_str("[disk] original sector contents restored\n");
 
     put_str("[disk] ok: block device verified\n");
     sys4(SYS_EXIT, 7, 0, 0);
