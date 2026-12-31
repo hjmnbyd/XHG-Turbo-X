@@ -26,5 +26,8 @@ void kmain(void)
     intr_init();
     asm volatile("sti");
 
+    /* V0.49: probe the e1000 (needs console_init's fb PD in place) */
+    net_init();
+
     shell_run();
 }

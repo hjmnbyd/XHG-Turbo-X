@@ -136,6 +136,8 @@ extern const u8 user_eofpipe_start[];
 extern const u8 user_eofpipe_end[];
 extern const u8 user_bench_start[];
 extern const u8 user_bench_end[];
+extern const u8 user_nic_start[];
+extern const u8 user_nic_end[];
 
 /* V0.10: load an embedded ELF64 image and report its entry point.
  * Returns 0 and sets *entry on success, -1 on a malformed image. */
@@ -171,6 +173,7 @@ static const struct prog progs[] = {
     { "wc",      user_wc_start,      user_wc_end },
     { "report",  user_report_start,  user_report_end },
     { "bench",   user_bench_start,   user_bench_end },
+    { "nic",     user_nic_start,     user_nic_end },
 };
 #define NPROGS (sizeof(progs) / sizeof(progs[0]))
 

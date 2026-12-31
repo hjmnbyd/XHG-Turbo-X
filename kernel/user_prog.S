@@ -232,3 +232,9 @@ user_bench_start:
     .incbin "build/user/bench.elf"
 .globl user_bench_end
 user_bench_end:
+
+.globl user_nic_start
+user_nic_start:
+    .incbin "build/user/nic.elf"
+.globl user_nic_end
+user_nic_end:
