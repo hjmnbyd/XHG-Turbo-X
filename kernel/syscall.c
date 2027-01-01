@@ -91,6 +91,9 @@ static u64 syscall_dispatch(u64 nr, u64 a1, u64 a2, u64 a3)
     case XHG_SYS_NETINFO:
         /* V0.49: e1000 probe results (MAC + MMIO BAR) */
         return (u64)net_info((u64 *)a1);
+    case XHG_SYS_NETSEND:
+        /* V0.50: push one frame out the e1000 TX ring */
+        return (u64)net_send((const u8 *)a1, (u32)a2);
     case XHG_SYS_FBINFO:
         /* a1 = user pointer to 4 u64s: w/h/pitch/phys-addr */
         if (a1 == 0)

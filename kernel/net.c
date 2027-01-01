@@ -1,9 +1,10 @@
-/* XHG Turbo X V0.49 — e1000 NIC probe (lingguang rewrite).
- * First slice of the network roadmap: find the Intel 82540EM
- * (QEMU's e1000) on PCI bus 0, map its MMIO BAR into the page
- * tables, and read the MAC address out of the EEPROM through the
- * EERD register. No DMA, no interrupts, no transmit path yet —
- * this round only proves the device is there and readable.
+/* XHG Turbo X V0.50 — e1000 legacy TX descriptor ring (lingguang rewrite).
+ * V0.49 proved the device (probe + MAC); this round the kernel can
+ * actually push bytes onto the wire: a small legacy transmit ring of
+ * 8 descriptors with per-descriptor bounce buffers, a synchronous
+ * send (queue, bump TDT, wait for the DD bit), the NETSEND syscall
+ * (42) for ring 3, and the nic demo sending real Ethernet frames.
+ * No interrupts, no receive path yet — one thing per round.
  *
  * Page-table note: the e1000 MMIO BAR lives in the top 1GB window
  * (same PML4[0]/PDPT entry region as QEMU's VGA LFB). console.c's
@@ -24,9 +25,67 @@
 #define EERD_START 0x1u
 #define EERD_DONE  0x10u
 
+/* V0.50: transmit register set + legacy descriptor ring */
+#define E1000_TCTL 0x0400              /* transmit control */
+#define E1000_TDBAL 0x3800             /* TX descriptor base low */
+#define E1000_TDBAH 0x3804             /* TX descriptor base high */
+#define E1000_TDLEN 0x3808             /* TX descriptor ring length */
+#define E1000_TDH   0x3810             /* TX descriptor head (hw) */
+#define E1000_TDT   0x3818             /* TX descriptor tail (sw) */
+
+#define TX_RING_N   8                  /* descriptors on the ring */
+#define TX_BUF_SZ   2048               /* bounce buffer per descriptor */
+#define TX_SPIN_MAX 50000000ull        /* DD wait hang guard */
+
+/* legacy TX descriptor: 16 bytes, no extension (DEXT=0) */
+typedef struct {
+    volatile u64 addr;
+    volatile u16 length;
+    volatile u8  cso;
+    volatile u8  cmd;
+    volatile u8  status;
+    volatile u8  css;
+    volatile u16 special;
+} tx_desc_t;
+
+/* kernel .bss sits in the identity-mapped low 1GB, so virtual ==
+ * physical and the device can DMA straight into these buffers */
+static tx_desc_t tx_ring[TX_RING_N] __attribute__((aligned(16)));
+static u8 tx_bufs[TX_RING_N][TX_BUF_SZ];
+static u32 tx_tail = 0;
+static u32 tx_sent = 0;
+
 static u8 nic_mac[6];
 static int nic_present = 0;
 static u32 nic_bar = 0;
+
+/* V0.50: the kernel window is KASLR-mapped — virtual [0x4000000, ...)
+ * aliases a random physical copy made by stage2 — so kernel pointers
+ * are NOT DMA addresses. Translate through the very page tables that
+ * create the alias; low memory is identity-mapped, so the table pages
+ * themselves are directly reachable. Returns 0 on a hole. */
+static u64 kv_to_phys(u64 va)
+{
+    u64 cr3;
+    asm volatile("mov %%cr3, %0" : "=r"(cr3));
+    u64 *pml4 = (u64 *)(u64)(cr3 & ~0xFFFULL);
+    u64 e = pml4[(va >> 39) & 511];
+    if (!(e & 1))
+        return 0;
+    u64 *pdpt = (u64 *)(u64)(e & ~0xFFFULL);
+    e = pdpt[(va >> 30) & 511];
+    if (!(e & 1))
+        return 0;
+    u64 *pd = (u64 *)(u64)(e & ~0xFFFULL);
+    e = pd[(va >> 21) & 511];
+    if (e & 0x80)                              /* 2MiB leaf */
+        return (e & ~0x1FFFFFULL) | (va & 0x1FFFFF);
+    if (!(e & 1))
+        return 0;
+    u64 *pt = (u64 *)(u64)(e & ~0xFFFULL);
+    e = pt[(va >> 12) & 511];
+    return (e & ~0xFFFULL) | (va & 0xFFFULL);
+}
 
 static inline void outl(u16 p, u32 v){ asm volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static inline u32   inl(u16 p){ u32 v; asm volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }
@@ -149,6 +208,29 @@ void net_init(void)
     nic_mac[4] = (u8)(w2 & 0xFF);  nic_mac[5] = (u8)(w2 >> 8);
     nic_present = 1;
 
+    /* V0.50: bring up the legacy transmit ring. Buffers are static
+     * kernel .bss — KASLR-aliased, so every DMA address goes through
+     * kv_to_phys(). Mark every descriptor done up front so the first
+     * reuse-wait never spins. */
+    u64 ring_phys = kv_to_phys((u64)tx_ring);
+    for (int i = 0; i < TX_RING_N; i++) {
+        tx_ring[i].addr = kv_to_phys((u64)tx_bufs[i]);
+        tx_ring[i].length = 0;
+        tx_ring[i].cso = 0;
+        tx_ring[i].cmd = 0;
+        tx_ring[i].status = 1;                 /* DD: slot free */
+        tx_ring[i].css = 0;
+        tx_ring[i].special = 0;
+    }
+    tx_tail = 0;
+    mmio[E1000_TDBAL / 4] = (u32)ring_phys;
+    mmio[E1000_TDBAH / 4] = (u32)(ring_phys >> 32);
+    mmio[E1000_TDLEN / 4] = TX_RING_N * 16;
+    mmio[E1000_TDH / 4] = 0;
+    mmio[E1000_TDT / 4] = 0;
+    /* EN | PSP | CT=0x10 | COLD=0x40 (full-duplex collision distance) */
+    mmio[E1000_TCTL / 4] = 0x2u | 0x10u | 0x100u | (0x40u << 10);
+
     console_puts("[net] e1000 at 00:");
     put_hexbyte(hit);
     console_puts(".0, MMIO 0x");
@@ -175,4 +257,40 @@ i64 net_info(u64 *out)
     out[0] = v;
     out[1] = nic_bar;
     return nic_present ? 0 : (i64)XHG_ENOSYS;
+}
+
+/* V0.50: synchronous send over the legacy TX ring. Copies len bytes
+ * into the next bounce buffer, fills the descriptor (EOP|IFCS|RS),
+ * bumps TDT so the device DMAs the frame out, then spins on the DD
+ * bit before reusing the slot. Returns len, or a negative errno. */
+i64 net_send(const u8 *buf, u32 len)
+{
+    if (!nic_present)
+        return (i64)XHG_ENOSYS;
+    if (buf == 0 || len == 0 || len > TX_BUF_SZ)
+        return (i64)XHG_EINVAL;
+
+    u32 i = tx_tail;
+    u8 *dst = tx_bufs[i];
+    for (u32 b = 0; b < len; b++)
+        dst[b] = buf[b];
+
+    tx_ring[i].length = (u16)len;
+    tx_ring[i].cso = 0;
+    tx_ring[i].css = 0;
+    tx_ring[i].special = 0;
+    tx_ring[i].cmd = 0x0Bu;                    /* EOP | IFCS | RS */
+    tx_ring[i].status = 0;                     /* hand the slot to hw */
+
+    u32 next = (i + 1) % TX_RING_N;
+    tx_tail = next;
+    volatile u32 *mmio = (volatile u32 *)(u64)nic_bar;
+    mmio[E1000_TDT / 4] = next;                /* kick: hw DMAs the frame */
+
+    for (u64 spins = 0; !(tx_ring[i].status & 1); spins++) {
+        if (spins > TX_SPIN_MAX)
+            return (i64)XHG_ERANGE;            /* device never finished */
+    }
+    tx_sent++;
+    return (i64)len;
 }

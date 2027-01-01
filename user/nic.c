@@ -1,10 +1,14 @@
-/* XHG Turbo X V0.49 — NIC probe demo (lingguang rewrite).
- * Asks the kernel for the e1000 probe results (NETINFO=41) and
- * prints the MAC address plus the MMIO BAR. Exit 7 when a NIC is
- * present, 8 when the probe came up empty.
+/* XHG Turbo X V0.50 — NIC TX demo (lingguang rewrite).
+ * Asks the kernel for the e1000 probe results (NETINFO=41), prints
+ * the MAC address plus the MMIO BAR, then pushes three real Ethernet
+ * frames out the kernel TX ring via NETSEND=42: broadcast dst, our
+ * MAC as src, payload carrying the magic "XHGTX050" so an outside
+ * packet dump can verify the bytes on the wire.
+ * Exit 7 when a NIC is present and all frames went out, 8 otherwise.
  */
 typedef unsigned long u64;
 typedef unsigned int u32;
+typedef unsigned char u8;
 typedef long i64;
 
 static i64 sys3(u64 nr, u64 a1, u64 a2)
@@ -20,6 +24,7 @@ static i64 sys3(u64 nr, u64 a1, u64 a2)
 #define SYS_EXIT   1
 #define SYS_WRITE  2
 #define SYS_NETINFO 41
+#define SYS_NETSEND 42
 
 static void put_str(const char *s)
 {
@@ -68,6 +73,37 @@ void _start(u64 id)
         put_hexbyte((bar >> (i * 8)) & 0xFF);
     put_str("\n");
 
-    put_str("[nic] ok: e1000 probe verified\n");
+    /* V0.50: three real frames through the kernel TX ring. Broadcast
+     * destination, our MAC as source, payload carries "XHGTX050" +
+     * frame number so a host-side packet dump can verify the bytes. */
+    static u8 frame[300];
+    u8 mac[6];
+    for (int i = 0; i < 6; i++)
+        mac[i] = (u8)((v >> (8 * i)) & 0xFF);
+    for (int i = 0; i < 6; i++) frame[i] = 0xFF;          /* dst: broadcast */
+    for (int i = 0; i < 6; i++) frame[6 + i] = mac[i];    /* src: us */
+    frame[12] = 0x08; frame[13] = 0x00;                   /* ethertype slot */
+    static const char magic[] = "XHGTX050";
+    for (int i = 0; i < 8; i++) frame[14 + i] = (u8)magic[i];
+
+    static const u32 lens[3] = { 60, 100, 300 };
+    for (int f = 0; f < 3; f++) {
+        u32 len = lens[f];
+        frame[22] = (u8)('0' + f);                        /* frame number */
+        for (u32 b = 23; b < len; b++)
+            frame[b] = (u8)('A' + (b & 15));
+        i64 r = sys3(SYS_NETSEND, (u64)frame, len);
+        if (r != (i64)len) {
+            put_str("[nic] FAILED: frame send returned ");
+            u32 e = (u32)(-r);
+            put_hexbyte(e >> 8);
+            put_hexbyte(e & 0xFF);
+            put_str("\n");
+            sys3(SYS_EXIT, 8, 0);
+        }
+    }
+    put_str("[nic] tx 3 frames ok: 60+100+300=460B, DD all set\n");
+
+    put_str("[nic] ok: e1000 tx verified\n");
     sys3(SYS_EXIT, 7, 0);
 }
