@@ -18,7 +18,7 @@ typedef long           i64;
 
 #define XHG_VERSION_MAJOR 0
 #define XHG_VERSION_MINOR 32
-#define XHG_VERSION_STRING "XHG Turbo X V0.50"
+#define XHG_VERSION_STRING "XHG Turbo X V0.51"
 
 /* Native XHG64 kernel result codes. Negative values are errors. */
 typedef enum {
@@ -74,7 +74,8 @@ typedef enum {
 #define XHG_SYS_DWRITES 40          /* V0.46: multi-sector disk write */
 #define XHG_SYS_NETINFO 41          /* V0.49: e1000 NIC MAC + BAR */
 #define XHG_SYS_NETSEND 42          /* V0.50: send one frame via e1000 */
-#define XHG_SYS_NR_MAX  XHG_SYS_NETSEND
+#define XHG_SYS_NETRECV 43         /* V0.51: poll one frame off the RX ring */
+#define XHG_SYS_NR_MAX  XHG_SYS_NETRECV
 
 /* signals: 1..4 have handler slots; anything else terminates */
 #define XHG_SIG_MAX 4
@@ -172,6 +173,7 @@ i64  ata_write_sectors(u32 lba, const u8 *buf, u32 n); /* V0.46 */
 void net_init(void);                            /* V0.49: probe the e1000 */
 i64  net_info(u64 *out);                        /* V0.49: MAC + BAR */
 i64  net_send(const u8 *buf, u32 len);          /* V0.50: TX ring send */
+i64  net_recv(u8 *buf, u32 cap);                /* V0.51: RX ring poll */
 i64  ramfs_mkdir(const char *path);          /* V0.26 */
 i64  ramfs_list(const char *dir, void *buf, u64 max); /* V0.26 */
 

@@ -114,7 +114,7 @@ void _start(u64 id)
         put_str(" ticks (chunked reads)\n");
         put_str("[bench] build: both files verified byte-for-byte\n");
         put_str("[bench] ok: write-combining verified\n");
-        return;
+        xdfs_sys4(SYS_EXIT, 0, 0, 0);
     }
 
     /* boot2: persistence + one more merged-tail append */
@@ -131,4 +131,5 @@ void _start(u64 id)
     put_str("[bench] boot2: both files persist, verified\n");
     put_str("[bench] boot2: append +700B into scattered tail, size 34100, verified\n");
     put_str("[bench] ok: reboot persistence verified\n");
+    xdfs_sys4(SYS_EXIT, 0, 0, 0);
 }

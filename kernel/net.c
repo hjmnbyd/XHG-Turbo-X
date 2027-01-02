@@ -1,10 +1,9 @@
-/* XHG Turbo X V0.50 — e1000 legacy TX descriptor ring (lingguang rewrite).
- * V0.49 proved the device (probe + MAC); this round the kernel can
- * actually push bytes onto the wire: a small legacy transmit ring of
- * 8 descriptors with per-descriptor bounce buffers, a synchronous
- * send (queue, bump TDT, wait for the DD bit), the NETSEND syscall
- * (42) for ring 3, and the nic demo sending real Ethernet frames.
- * No interrupts, no receive path yet — one thing per round.
+/* XHG Turbo X V0.51 — e1000 legacy TX+RX descriptor rings (lingguang rewrite).
+ * V0.49 proved the device (probe + MAC); V0.50 pushed bytes onto the
+ * wire with a legacy transmit ring. This round the kernel can also
+ * hear: a legacy receive ring of 8 descriptors with per-slot 2048B
+ * buffers, polled via NETRECV (43), and the nic demo verifying a
+ * real ARP round trip against the QEMU slirp gateway.
  *
  * Page-table note: the e1000 MMIO BAR lives in the top 1GB window
  * (same PML4[0]/PDPT entry region as QEMU's VGA LFB). console.c's
@@ -33,6 +32,14 @@
 #define E1000_TDH   0x3810             /* TX descriptor head (hw) */
 #define E1000_TDT   0x3818             /* TX descriptor tail (sw) */
 
+/* V0.51: receive register set + legacy descriptor ring */
+#define E1000_RCTL  0x0100             /* receive control */
+#define E1000_RDBAL 0x2800             /* RX descriptor base low */
+#define E1000_RDBAH 0x2804             /* RX descriptor base high */
+#define E1000_RDLEN 0x2808             /* RX descriptor ring length */
+#define E1000_RDH   0x2810             /* RX descriptor head (hw) */
+#define E1000_RDT   0x2818             /* RX descriptor tail (sw) */
+
 #define TX_RING_N   8                  /* descriptors on the ring */
 #define TX_BUF_SZ   2048               /* bounce buffer per descriptor */
 #define TX_SPIN_MAX 50000000ull        /* DD wait hang guard */
@@ -48,12 +55,34 @@ typedef struct {
     volatile u16 special;
 } tx_desc_t;
 
+/* V0.51: legacy RX descriptor — 16 bytes, device writes back the
+ * length and sets DD (status bit 0) when the buffer holds a frame */
+typedef struct {
+    volatile u64 addr;
+    volatile u16 length;
+    volatile u16 csum;
+    volatile u8  status;
+    volatile u8  errors;
+    volatile u16 special;
+} rx_desc_t;
+
 /* kernel .bss sits in the identity-mapped low 1GB, so virtual ==
  * physical and the device can DMA straight into these buffers */
 static tx_desc_t tx_ring[TX_RING_N] __attribute__((aligned(16)));
 static u8 tx_bufs[TX_RING_N][TX_BUF_SZ];
 static u32 tx_tail = 0;
 static u32 tx_sent = 0;
+
+/* V0.51: receive ring + per-slot buffers + software tail cursor.
+ * rx_next is the slot we expect the device to fill next; after
+ * processing slot i we hand it back by writing RDT = i. */
+#define RX_RING_N   8
+#define RX_BUF_SZ   2048
+#define RX_SPIN_MAX 50000000ull        /* poll hang guard */
+static rx_desc_t rx_ring[RX_RING_N] __attribute__((aligned(16)));
+static u8 rx_bufs[RX_RING_N][RX_BUF_SZ];
+static u32 rx_next = 0;
+static u32 rx_got = 0;
 
 static u8 nic_mac[6];
 static int nic_present = 0;
@@ -231,6 +260,30 @@ void net_init(void)
     /* EN | PSP | CT=0x10 | COLD=0x40 (full-duplex collision distance) */
     mmio[E1000_TCTL / 4] = 0x2u | 0x10u | 0x100u | (0x40u << 10);
 
+    /* V0.51: bring up the legacy receive ring. Same KASLR rule as TX —
+     * every DMA address goes through kv_to_phys(). RCTL: EN | BAM
+     * (accept broadcast + exact-match unicast), BSIZE=0 → 2048B
+     * buffers. RDH starts at 0, RDT at N-1: all 8 slots offered to
+     * the device, none of them yet "processed" by software. */
+    u64 rx_phys = kv_to_phys((u64)rx_ring);
+    for (int i = 0; i < RX_RING_N; i++) {
+        rx_ring[i].addr = kv_to_phys((u64)rx_bufs[i]);
+        rx_ring[i].length = 0;
+        rx_ring[i].csum = 0;
+        rx_ring[i].status = 0;
+        rx_ring[i].errors = 0;
+        rx_ring[i].special = 0;
+    }
+    rx_next = 0;
+    rx_got = 0;
+    mmio[E1000_RDBAL / 4] = (u32)rx_phys;
+    mmio[E1000_RDBAH / 4] = (u32)(rx_phys >> 32);
+    mmio[E1000_RDLEN / 4] = RX_RING_N * 16;
+    mmio[E1000_RDH / 4] = 0;
+    mmio[E1000_RDT / 4] = RX_RING_N - 1;
+    /* EN(0x2) | BAM(0x8000); BSIZE bits [17:16] = 0 → 2048B */
+    mmio[E1000_RCTL / 4] = 0x2u | 0x8000u;
+
     console_puts("[net] e1000 at 00:");
     put_hexbyte(hit);
     console_puts(".0, MMIO 0x");
@@ -293,4 +346,41 @@ i64 net_send(const u8 *buf, u32 len)
     }
     tx_sent++;
     return (i64)len;
+}
+
+/* V0.51: poll one frame off the RX ring. Spins on the DD bit of the
+ * slot at rx_next (bounded by RX_SPIN_MAX); when the device has DMA'd
+ * a frame in, copy it out to the caller, clear the descriptor and
+ * hand the slot back by writing RDT = i. Returns the frame length,
+ * 0 on poll timeout, or a negative errno. */
+i64 net_recv(u8 *buf, u32 cap)
+{
+    if (!nic_present)
+        return (i64)XHG_ENOSYS;
+    if (buf == 0 || cap == 0)
+        return (i64)XHG_EINVAL;
+
+    u32 i = rx_next;
+    u64 spins = 0;
+    while (!(rx_ring[i].status & 1)) {
+        if (spins++ > RX_SPIN_MAX)
+            return 0;                          /* quiet wire: timeout */
+    }
+
+    u32 n = rx_ring[i].length;
+    if (n > cap)
+        n = cap;                               /* truncate to caller cap */
+    u8 *src = rx_bufs[i];
+    for (u32 b = 0; b < n; b++)
+        buf[b] = src[b];
+
+    rx_ring[i].length = 0;
+    rx_ring[i].status = 0;                     /* slot consumed */
+    rx_ring[i].errors = 0;
+
+    rx_next = (i + 1) % RX_RING_N;
+    rx_got++;
+    volatile u32 *mmio = (volatile u32 *)(u64)nic_bar;
+    mmio[E1000_RDT / 4] = i;                   /* hand the slot back */
+    return (i64)n;
 }
