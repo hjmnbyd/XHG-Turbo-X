@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""XHG Turbo X V0.51 full hardware regression on a fresh floppy image.
+"""XHG Turbo X V0.52 full hardware regression on a fresh floppy image.
 
 Rebuilt from scratch this round (the V0.50-era scripts in .tmp were lost
 to a sandbox reset). Lives in tests/ on purpose: persistent, and meant
@@ -171,6 +171,7 @@ BOOT1_RUN = [
     ("run", "bench",   "[bench] ok: write-combining verified"),
     ("run", "nic",     "[nic] ok: e1000 tx verified"),
     ("run", "nic",     "[nic] ok: e1000 rx verified (arp reply from 10.0.2.2)"),
+    ("run", "nic",     "[nic] ok: user-space net stack verified (arp + icmp ping 10.0.2.2)"),
     # bigpipe forks, so it needs the multitask path — `run` is the
     # single-run mode where the scheduler is off and fork returns -1
     ("tasks", "bigpipe", "[bigpipe] ok: 20000 bytes"),
@@ -209,7 +210,7 @@ def run_boot1():
     vm = VM(1)
     try:
         ok = vm.wait_prompt(timeout=90)
-        record("boot1: kernel banner", vm.wait_marker("XHG Turbo X V0.51", timeout=30))
+        record("boot1: kernel banner", vm.wait_marker("XHG Turbo X V0.52", timeout=30))
         record("boot1: shell prompt", ok)
         if not ok:
             return vm
